@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Kaipai Expense Tracker</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="app">
+    <!-- Login Screen -->
+    <section id="screen-login" class="screen active">
+      <div class="auth-card">
+        <div class="auth-header-row">
+          <div>
+            <h1 class="app-title">
+              கைப்பை
+            </h1>
+            <p class="app-subtitle">(ஒரு பாமரனின் செலவு புத்தகம்)</p>
+          </div>
+          <button type="button" id="btn-theme-toggle" class="icon-button" title="Toggle dark / light mode">
+            🌓
+          </button>
+        </div>
+
+        <div class="chip-group" id="auth-mode-group" style="margin-bottom: 14px;">
+          <button type="button" class="chip chip-active" data-auth-mode="login">Existing user login</button>
+          <button type="button" class="chip" data-auth-mode="signup">New user signup</button>
+        </div>
+
+        <!-- Existing user login -->
+        <form id="login-form" class="form auth-pane auth-pane-active">
+          <div class="form-group">
+            <label for="login-username">Username</label>
+            <input type="text" id="login-username" required placeholder="Enter your username" />
+          </div>
+
+          <div class="form-group">
+            <label for="login-pin">6 digit PIN</label>
+            <input type="password" id="login-pin" maxlength="6" inputmode="numeric" required placeholder="******" />
+          </div>
+
+          <button type="submit" class="btn primary full">Login</button>
+        </form>
+
+        <!-- New user signup -->
+        <form id="signup-form" class="form auth-pane">
+          <div class="form-group">
+            <label for="signup-username">Username</label>
+            <input type="text" id="signup-username" required placeholder="Choose a username" />
+          </div>
+
+          <div class="form-group">
+            <label for="signup-pin">6 digit PIN</label>
+            <input type="password" id="signup-pin" maxlength="6" inputmode="numeric" required placeholder="******" />
+          </div>
+
+          <div class="form-group">
+            <label for="signup-phone">Phone Number</label>
+            <div class="phone-input">
+              <span class="phone-prefix">+91</span>
+              <input type="tel" id="signup-phone" maxlength="10" required placeholder="9876543210" />
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label for="signup-email">Email</label>
+            <input type="email" id="signup-email" required placeholder="you@example.com" />
+          </div>
+
+          <button type="submit" class="btn success full">Create Account</button>
+        </form>
+
+        <p class="hint">Existing users can login with username & 6 digit PIN. New users must complete all details to start using கைப்பை.</p>
+      </div>
+    </section>
+
+    <!-- Main App Layout -->
+    <section id="screen-main" class="screen">
+      <header class="top-bar">
+        <div>
+          <h2 class="top-title">Kaipai</h2>
+          <p class="top-subtitle" id="top-username"></p>
+        </div>
+        <button id="btn-open-settings" class="icon-button" title="Settings">
+          ⚙️
+        </button>
+      </header>
+
+      <main class="content">
+        <!-- Inward Screen -->
+        <div id="tab-inward" class="tab active">
+          <h3 class="tab-title">Inward (Income)</h3>
+          <form id="form-inward" class="form card">
+            <div class="form-row-2">
+              <div class="form-group">
+                <label for="inward-amount">Amount</label>
+                <input type="number" id="inward-amount" min="0" step="0.01" required placeholder="0.00" />
+              </div>
+              <div class="form-group">
+                <label for="inward-date">Date</label>
+                <input type="date" id="inward-date" required />
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label for="inward-category">Income Category</label>
+              <select id="inward-category" required></select>
+            </div>
+
+            <div class="form-group">
+              <label for="inward-note">Note (optional)</label>
+              <input type="text" id="inward-note" placeholder="E.g. Salary for Nov" />
+            </div>
+
+            <button type="submit" class="btn primary full">Add Inward</button>
+          </form>
+
+          <section class="card list-card">
+            <div class="list-header">
+              <h4>Recent Inward Transactions</h4>
+              <span id="total-inward" class="pill pill-green">₹0</span>
+            </div>
+            <ul id="list-inward" class="tx-list"></ul>
+          </section>
+        </div>
+
+        <!-- Outward Screen -->
+        <div id="tab-outward" class="tab">
+          <h3 class="tab-title">Outward (Expense)</h3>
+          <form id="form-outward" class="form card">
+            <div class="form-row-2">
+              <div class="form-group">
+                <label for="outward-amount">Amount</label>
+                <input type="number" id="outward-amount" min="0" step="0.01" required placeholder="0.00" />
+              </div>
+              <div class="form-group">
+                <label for="outward-date">Date</label>
+                <input type="date" id="outward-date" required />
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label for="outward-category">Expense Category</label>
+              <select id="outward-category" required></select>
+            </div>
+
+            <div class="form-group">
+              <label for="outward-note">Note (optional)</label>
+              <input type="text" id="outward-note" placeholder="E.g. Lunch with friends" />
+            </div>
+
+            <button type="submit" class="btn danger full">Add Outward</button>
+          </form>
+
+          <section class="card list-card">
+            <div class="list-header">
+              <h4>Recent Outward Transactions</h4>
+              <span id="total-outward" class="pill pill-red">₹0</span>
+            </div>
+            <ul id="list-outward" class="tx-list"></ul>
+          </section>
+        </div>
+
+        <!-- Kaipai Analytics Screen -->
+        <div id="tab-kaipai" class="tab">
+          <h3 class="tab-title">Kaipai Overview</h3>
+
+          <section class="card">
+            <div class="analytics-header">
+              <div>
+                <label class="label-sm">View</label>
+                <div class="chip-group" id="kaipai-range-group">
+                  <button data-range="month" class="chip chip-active">Monthly</button>
+                  <button data-range="year" class="chip">Yearly</button>
+                </div>
+              </div>
+              <div>
+                <label class="label-sm">Period</label>
+                <input type="month" id="kaipai-month" />
+              </div>
+              <div>
+                <label class="label-sm">Categories</label>
+                <select id="kaipai-category-filter" multiple></select>
+              </div>
+            </div>
+
+            <div class="summary-grid">
+              <div class="summary-card green">
+                <span class="label">Total Inward</span>
+                <span id="kpi-inward" class="value">₹0</span>
+              </div>
+              <div class="summary-card red">
+                <span class="label">Total Outward</span>
+                <span id="kpi-outward" class="value">₹0</span>
+              </div>
+              <div class="summary-card blue">
+                <span class="label">Net Kaipai</span>
+                <span id="kpi-net" class="value">₹0</span>
+              </div>
+            </div>
+          </section>
+          <section class="card">
+            <h4 class="card-title">Income vs Expenses</h4>
+            <div id="kaipai-selected-chips" class="chip-list selected-chip-row"></div>
+            <canvas id="chart-bar" height="220"></canvas>
+          </section>
+
+          <section class="card export-card">
+            <div class="export-header">
+              <h4 class="card-title">Export All Entries</h4>
+              <p class="export-sub">Download your data as Excel (CSV) or PDF</p>
+            </div>
+            <div class="export-buttons">
+              <button id="btn-export-csv" class="btn secondary">Export Excel (CSV)</button>
+              <button id="btn-export-pdf" class="btn secondary">Export PDF</button>
+            </div>
+          </section>
+        </div>
+
+        <!-- Settings Screen (Modal) -->
+        <div id="screen-settings" class="settings-overlay hidden">
+          <div class="settings-sheet">
+            <header class="settings-header">
+              <h3>Settings</h3>
+              <button id="btn-close-settings" class="icon-button">✕</button>
+            </header>
+
+            <section class="settings-section">
+              <h4>Region & Language</h4>
+              <form id="form-region" class="form">
+                <div class="form-group">
+                  <label for="setting-country">Country</label>
+                  <select id="setting-country"></select>
+                </div>
+                <div class="form-group">
+                  <label for="setting-language">Language</label>
+                  <select id="setting-language"></select>
+                </div>
+                <div class="form-inline">
+                  <input type="text" id="setting-language-manual" placeholder="Add or search language (e.g. Korean)" />
+                  <button type="button" id="btn-add-language" class="btn small secondary">Search</button>
+                </div>
+                <ul id="setting-language-custom" class="chip-list selected-chip-row"></ul>
+              </form>
+            </section>
+
+            <section class="settings-section">
+              <h4>User Profile</h4>
+              <form id="form-profile" class="form">
+                <div class="form-group">
+                  <label for="profile-name">Name</label>
+                  <input type="text" id="profile-name" />
+                </div>
+                <div class="form-group">
+                  <label for="profile-phone">Phone</label>
+                  <div class="phone-input">
+                    <span class="phone-prefix">+91</span>
+                    <input type="tel" id="profile-phone" maxlength="10" />
+                  </div>
+                </div>
+                <div class="form-group">
+                  <label for="profile-email">Email</label>
+                  <input type="email" id="profile-email" />
+                </div>
+                <button type="submit" class="btn small primary">Save Profile</button>
+              </form>
+            </section>
+
+            <section class="settings-section">
+              <h4>Income Dropdowns (Inward)</h4>
+              <form id="form-add-income-category" class="form-inline">
+                <input type="text" id="input-income-category" placeholder="Add income type (e.g. Salary)" />
+                <button type="submit" class="btn small secondary">Add</button>
+              </form>
+              <ul id="list-income-categories" class="chip-list"></ul>
+            </section>
+
+            <section class="settings-section">
+              <h4>Expense Dropdowns (Outward)</h4>
+              <form id="form-add-expense-category" class="form-inline">
+                <input type="text" id="input-expense-category" placeholder="Add expense type (e.g. Rent)" />
+                <button type="submit" class="btn small secondary">Add</button>
+              </form>
+              <ul id="list-expense-categories" class="chip-list"></ul>
+            </section>
+
+            <section class="settings-section">
+              <button type="button" id="btn-signout" class="btn danger full">Sign Out</button>
+              <button type="button" id="btn-delete-account" class="btn secondary full" style="margin-top:8px;">Delete Account & Data</button>
+            </section>
+          </div>
+        </div>
+      </main>
+
+      <!-- Bottom Navigation -->
+      <nav class="bottom-nav">
+        <button class="nav-item active" data-target="inward">
+          <span class="nav-label">Inward</span>
+        </button>
+        <button class="nav-item" data-target="outward">
+          <span class="nav-label">Outward</span>
+        </button>
+        <button class="nav-item" data-target="kaipai">
+          <span class="nav-label">Kaipai</span>
+        </button>
+      </nav>
+    </section>
+  </div>
+
+  <!-- Simple chart + export libs from CDN -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
