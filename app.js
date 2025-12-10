@@ -1,4 +1,9 @@
 // Simple local-storage based Kaipai Expense Tracker
+const SUPABASE_URL = 'https://daszesysybinvfhkixdo.supabase.co';
+const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImRhc3plc3lzeWJpbnZmaGtpeGRvIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjUzNjQ1NTgsImV4cCI6MjA4MDk0MDU1OH0.cfT_NOcH1qMaY0J4ShSZPDWdXGZKheYtwF4TaOqzvqg';
+const supabaseClient = window.supabase
+  ? window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY)
+  : null;
 
 const STORAGE_KEYS = {
   USER: 'kaipai_user',
@@ -21,31 +26,217 @@ let state = {
   transactions: [],
   charts: {
     bar: null,
-    pieIn: null,
-    pieOut: null,
-    ring: null,
   },
 };
 
-// ---------- STORAGE HELPERS ----------
+// ---------- STORAGE HELPERS (Supabase + local cache) ----------
 
-function loadState() {
+async function loadState() {
+  // If Supabase is not available, fall back to old local-only behaviour
+  if (!supabaseClient) {
+    try {
+      const user = JSON.parse(localStorage.getItem(STORAGE_KEYS.USER) || 'null');
+      const settings = JSON.parse(localStorage.getItem(STORAGE_KEYS.SETTINGS) || 'null');
+      const tx = JSON.parse(localStorage.getItem(STORAGE_KEYS.TX) || '[]');
+      state.user = user;
+      state.settings = settings || { ...DEFAULT_SETTINGS };
+      state.transactions = Array.isArray(tx) ? tx : [];
+    } catch (e) {
+      console.error('Failed to load stored data (local only)', e);
+    }
+    return;
+  }
+
   try {
-    const user = JSON.parse(localStorage.getItem(STORAGE_KEYS.USER) || 'null');
-    const settings = JSON.parse(localStorage.getItem(STORAGE_KEYS.SETTINGS) || 'null');
-    const tx = JSON.parse(localStorage.getItem(STORAGE_KEYS.TX) || '[]');
-    state.user = user;
-    state.settings = settings || { ...DEFAULT_SETTINGS };
-    state.transactions = Array.isArray(tx) ? tx : [];
+    const { data: userRes, error: userErr } = await supabaseClient.auth.getUser();
+    if (userErr) {
+      console.error('Supabase getUser error', userErr);
+    }
+    const user = userRes && userRes.user;
+
+    if (!user) {
+      // Not logged in – keep defaults and stay on login screen
+      state.user = null;
+      state.settings = { ...DEFAULT_SETTINGS };
+      state.transactions = [];
+      return;
+    }
+
+    // Load profile
+    const { data: profileRows, error: profileErr } = await supabaseClient
+      .from('profiles')
+      .select('*')
+      .eq('id', user.id)
+      .limit(1);
+
+    if (profileErr) {
+      console.error('Supabase profile error', profileErr);
+    }
+
+    const profile = profileRows && profileRows[0];
+
+    state.user = {
+      id: user.id,
+      email: user.email || (profile && profile.email) || '',
+      firstName: (profile && profile.first_name) || '',
+      lastName: (profile && profile.last_name) || '',
+      username: (profile && profile.username) || (user.email || ''),
+      phone: (profile && profile.phone) || '',
+      language: (profile && profile.language) || DEFAULT_SETTINGS.language,
+    };
+
+    // Load settings
+    const { data: settingsRows, error: settingsErr } = await supabaseClient
+      .from('settings')
+      .select('*')
+      .eq('user_id', user.id)
+      .limit(1);
+
+    if (settingsErr) {
+      console.error('Supabase settings error', settingsErr);
+    }
+
+    const s = settingsRows && settingsRows[0];
+    state.settings = {
+      ...DEFAULT_SETTINGS,
+      ...(s
+        ? {
+            incomeCategories: s.income_categories || DEFAULT_SETTINGS.incomeCategories,
+            expenseCategories: s.expense_categories || DEFAULT_SETTINGS.expenseCategories,
+            country: s.country || DEFAULT_SETTINGS.country,
+            language: s.language || (profile && profile.language) || DEFAULT_SETTINGS.language,
+            customLanguages: s.custom_languages || DEFAULT_SETTINGS.customLanguages,
+          }
+        : {}),
+    };
+
+    // Load transactions
+    const { data: txRows, error: txErr } = await supabaseClient
+      .from('transactions')
+      .select('*')
+      .eq('user_id', user.id)
+      .order('date', { ascending: false });
+
+    if (txErr) {
+      console.error('Supabase transactions error', txErr);
+      state.transactions = [];
+    } else {
+      state.transactions = (txRows || []).map((row) => ({
+        id: row.id,
+        kind: row.kind,
+        amount: Number(row.amount) || 0,
+        date: row.date,
+        category: row.category,
+        note: row.note || '',
+      }));
+    }
+
+    // Cache locally as well (optional)
+    localStorage.setItem(STORAGE_KEYS.USER, JSON.stringify(state.user));
+    localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(state.settings));
+    localStorage.setItem(STORAGE_KEYS.TX, JSON.stringify(state.transactions));
   } catch (e) {
-    console.error('Failed to load stored data', e);
+    console.error('Failed to load data from Supabase', e);
   }
 }
 
-function persistState() {
+function buildKaipaiCategoryTables() {
+  if (!kaipaiInwardCategoryBody || !kaipaiOutwardCategoryBody) return;
+
+  kaipaiInwardCategoryBody.innerHTML = '';
+  kaipaiOutwardCategoryBody.innerHTML = '';
+
+  const incomeCats = state.settings.incomeCategories || DEFAULT_SETTINGS.incomeCategories;
+  const expenseCats = state.settings.expenseCategories || DEFAULT_SETTINGS.expenseCategories;
+
+  incomeCats.forEach((name) => {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td><input type="checkbox" data-kaipai-cat="${name}" data-kind="in" /></td>
+      <td>${name}</td>
+    `;
+    kaipaiInwardCategoryBody.appendChild(tr);
+  });
+
+  expenseCats.forEach((name) => {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td><input type="checkbox" data-kaipai-cat="${name}" data-kind="out" /></td>
+      <td>${name}</td>
+    `;
+    kaipaiOutwardCategoryBody.appendChild(tr);
+  });
+
+  // Sync checkboxes with current selection
+  const selected = getKaipaiSelectedCategories();
+  const inputs = [
+    ...kaipaiInwardCategoryBody.querySelectorAll('input[type="checkbox"]'),
+    ...kaipaiOutwardCategoryBody.querySelectorAll('input[type="checkbox"]'),
+  ];
+  inputs.forEach((cb) => {
+    const cat = cb.getAttribute('data-kaipai-cat');
+    cb.checked = selected.length === 0 || selected.includes(cat);
+  });
+
+  if (kaipaiInwardAll) {
+    kaipaiInwardAll.checked = true;
+  }
+  if (kaipaiOutwardAll) {
+    kaipaiOutwardAll.checked = true;
+  }
+}
+
+// Kaipai category modal open/close helpers
+function openKaipaiCategoryModal() {
+  if (!kaipaiCategoryModal) return;
+
+  // Ensure tables reflect latest categories & current selection
+  buildKaipaiCategoryTables();
+
+  kaipaiCategoryModal.classList.remove('hidden');
+}
+
+function closeKaipaiCategoryModal() {
+  if (!kaipaiCategoryModal) return;
+  kaipaiCategoryModal.classList.add('hidden');
+}
+
+async function persistState() {
+  // Always keep a local cache for offline / old behaviour
   localStorage.setItem(STORAGE_KEYS.USER, JSON.stringify(state.user));
   localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(state.settings));
   localStorage.setItem(STORAGE_KEYS.TX, JSON.stringify(state.transactions));
+
+  if (!supabaseClient || !state.user || !state.user.id) return;
+
+  try {
+    // Upsert settings
+    await supabaseClient.from('settings').upsert({
+      user_id: state.user.id,
+      income_categories: state.settings.incomeCategories,
+      expense_categories: state.settings.expenseCategories,
+      country: state.settings.country,
+      language: state.settings.language,
+      custom_languages: state.settings.customLanguages,
+    });
+
+    // Simplest approach: replace all transactions for this user
+    await supabaseClient.from('transactions').delete().eq('user_id', state.user.id);
+    if (state.transactions.length) {
+      const rows = state.transactions.map((t) => ({
+        id: t.id,
+        user_id: state.user.id,
+        kind: t.kind,
+        amount: t.amount,
+        date: t.date,
+        category: t.category,
+        note: t.note || '',
+      }));
+      await supabaseClient.from('transactions').insert(rows);
+    }
+  } catch (e) {
+    console.error('Failed to persist to Supabase', e);
+  }
 }
 
 // ---------- UTILITIES ----------
@@ -53,17 +244,6 @@ function persistState() {
 function formatCurrency(v) {
   if (!v) return '₹0';
   return '₹' + Number(v).toLocaleString('en-IN', { maximumFractionDigits: 2 });
-}
-
-function byMonthYear(dateStr, monthInput) {
-  const d = new Date(dateStr);
-  const [y, m] = monthInput.split('-').map(Number);
-  return d.getFullYear() === y && d.getMonth() + 1 === m;
-}
-
-function byYear(dateStr, yearStr) {
-  const d = new Date(dateStr);
-  return d.getFullYear() === Number(yearStr);
 }
 
 function todayDateInput() {
@@ -74,6 +254,10 @@ function todayDateInput() {
 function thisMonthInput() {
   const d = new Date();
   return d.toISOString().slice(0, 7);
+}
+
+function uid() {
+  return Date.now().toString(36) + Math.random().toString(16).slice(2);
 }
 
 // ---------- DOM GETTERS ----------
@@ -91,14 +275,17 @@ const loginForm = qs('#login-form');
 const loginUsernameInput = qs('#login-username');
 const loginPinInput = qs('#login-pin');
 const signupForm = qs('#signup-form');
+const signupFirstNameInput = qs('#signup-first-name');
+const signupLastNameInput = qs('#signup-last-name');
 const signupUsernameInput = qs('#signup-username');
 const signupPinInput = qs('#signup-pin');
 const signupPhoneInput = qs('#signup-phone');
 const signupEmailInput = qs('#signup-email');
-const signupCountrySelect = null;
+const signupLanguageSelect = qs('#signup-language');
 
 // Top
 const topUsername = qs('#top-username');
+const btnLangEnglish = qs('#btn-lang-english');
 
 // Tabs & nav
 const tabInward = qs('#tab-inward');
@@ -123,6 +310,13 @@ const outwardCategory = qs('#outward-category');
 const outwardNote = qs('#outward-note');
 const listOutward = qs('#list-outward');
 const totalOutwardEl = qs('#total-outward');
+const outwardKindSelect = qs('#outward-kind');
+const expenseFields = qs('.expense-fields');
+const investmentFields = qs('.investment-fields');
+const invSymbolOutward = qs('#inv-symbol-outward');
+const invQtyOutward = qs('#inv-qty-outward');
+const invBuyOutward = qs('#inv-buy-outward');
+const invDateOutward = qs('#inv-date-outward');
 
 // Kaipai
 const rangeGroup = qs('#kaipai-range-group');
@@ -131,55 +325,171 @@ const kpiInward = qs('#kpi-inward');
 const kpiOutward = qs('#kpi-outward');
 const kpiNet = qs('#kpi-net');
 const kaipaiCategoryFilter = qs('#kaipai-category-filter');
+const kaipaiShowGraph = qs('#kaipai-show-graph');
 const kaipaiSelectedChips = qs('#kaipai-selected-chips');
+const kpiInwardRange = qs('#kpi-inward-range');
+const kpiOutwardRange = qs('#kpi-outward-range');
+const kpiNetRange = qs('#kpi-net-range');
+const kaipaiCategoryModal = qs('#kaipai-category-modal');
+const kaipaiOpenCategoryPopup = qs('#kaipai-open-category-popup');
+const kaipaiCategoryClose = qs('#kaipai-category-close');
+const kaipaiCategoryCancel = qs('#kaipai-category-cancel');
+const kaipaiCategoryApply = qs('#kaipai-category-apply');
+const kaipaiInwardCategoryBody = qs('#kaipai-inward-category-body');
+const kaipaiOutwardCategoryBody = qs('#kaipai-outward-category-body');
+const kaipaiInwardAll = qs('#kaipai-inward-all');
+const kaipaiOutwardAll = qs('#kaipai-outward-all');
 
-// Charts canvases
-const barCanvas = qs('#chart-bar');
-const pieInCanvas = qs('#chart-pie-inward');
-const pieOutCanvas = qs('#chart-pie-outward');
-const ringCanvas = qs('#chart-ring');
-const ringInPercentEl = qs('#ring-in-percent');
-const ringOutPercentEl = qs('#ring-out-percent');
+// Transaction edit modal
+const txEditModal = qs('#tx-edit-modal');
+const txEditForm = qs('#tx-edit-form');
+const txEditIdInput = qs('#tx-edit-id');
+const txEditAmountInput = qs('#tx-edit-amount');
+const txEditDateInput = qs('#tx-edit-date');
+const txEditCategoryInput = qs('#tx-edit-category');
+const txEditNoteInput = qs('#tx-edit-note');
+const txEditCloseBtn = qs('#tx-edit-close');
 
-// Export
+// Export / Import
 const btnExportCsv = qs('#btn-export-csv');
 const btnExportPdf = qs('#btn-export-pdf');
-const btnExportEmail = qs('#btn-export-email');
+const inputImportCsv = qs('#input-import-csv');
+const importModal = qs('#import-confirm-modal');
+const importPreviewCount = qs('#import-preview-count');
+const importPreviewBody = qs('#import-preview-body');
+const btnImportConfirm = qs('#btn-import-confirm');
+const btnImportCancel = qs('#btn-import-cancel');
 
-// Settings
-const screenSettings = qs('#screen-settings');
+// Settings / signout
 const btnOpenSettings = qs('#btn-open-settings');
+const screenSettings = qs('#screen-settings');
 const btnCloseSettings = qs('#btn-close-settings');
 const btnSignout = qs('#btn-signout');
 const btnDeleteAccount = qs('#btn-delete-account');
-const formProfile = qs('#form-profile');
-const profileName = qs('#profile-name');
-const profilePhone = qs('#profile-phone');
-const profileEmail = qs('#profile-email');
-const formRegion = qs('#form-region');
+
+// Settings: region & language
 const settingCountry = qs('#setting-country');
 const settingLanguage = qs('#setting-language');
 const settingLanguageManual = qs('#setting-language-manual');
 const btnAddLanguage = qs('#btn-add-language');
 const settingLanguageCustomList = qs('#setting-language-custom');
 
-const formAddIncomeCat = qs('#form-add-income-category');
-const inputIncomeCat = qs('#input-income-category');
-const listIncomeCats = qs('#list-income-categories');
+// Settings: profile
+const formProfile = qs('#form-profile');
+const profileNameInput = qs('#profile-name');
+const profilePhoneInput = qs('#profile-phone');
+const profileEmailInput = qs('#profile-email');
 
-const formAddExpenseCat = qs('#form-add-expense-category');
-const inputExpenseCat = qs('#input-expense-category');
-const listExpenseCats = qs('#list-expense-categories');
+// Settings: income / expense category config
+const formAddIncomeCategory = qs('#form-add-income-category');
+const inputIncomeCategory = qs('#input-income-category');
+const listIncomeCategories = qs('#list-income-categories');
+const formAddExpenseCategory = qs('#form-add-expense-category');
+const inputExpenseCategory = qs('#input-expense-category');
+const listExpenseCategories = qs('#list-expense-categories');
 
-// ---------- AUTH MODE TOGGLE ----------
+// Charts
+const barCanvas = qs('#chart-bar');
+const kaipaiGraphsContainer = qs('#kaipai-graphs-container');
+
+// ---------- CATEGORY DROPDOWNS ----------
+
+function initCategoryDropdowns() {
+  if (inwardCategory) {
+    inwardCategory.innerHTML = '';
+    (state.settings.incomeCategories || DEFAULT_SETTINGS.incomeCategories).forEach((name) => {
+      const opt = document.createElement('option');
+      opt.value = name;
+      opt.textContent = name;
+      inwardCategory.appendChild(opt);
+    });
+  }
+
+  if (outwardCategory) {
+    outwardCategory.innerHTML = '';
+    (state.settings.expenseCategories || DEFAULT_SETTINGS.expenseCategories).forEach((name) => {
+      const opt = document.createElement('option');
+      opt.value = name;
+      opt.textContent = name;
+      outwardCategory.appendChild(opt);
+    });
+  }
+}
+
+function initKaipaiCategoryFilter() {
+  if (!kaipaiCategoryFilter) return;
+
+  kaipaiCategoryFilter.innerHTML = '';
+
+  const allOpt = document.createElement('option');
+  allOpt.value = '__all__';
+  allOpt.textContent = 'All';
+  kaipaiCategoryFilter.appendChild(allOpt);
+
+  const incomeCats = state.settings.incomeCategories || DEFAULT_SETTINGS.incomeCategories;
+  const expenseCats = state.settings.expenseCategories || DEFAULT_SETTINGS.expenseCategories;
+
+  const txCats = state.transactions.map((t) => t.category).filter(Boolean);
+
+  const all = Array.from(new Set([...incomeCats, ...expenseCats, ...txCats]));
+
+  all.forEach((name) => {
+    const opt = document.createElement('option');
+    opt.value = name;
+    opt.textContent = name;
+    kaipaiCategoryFilter.appendChild(opt);
+  });
+
+  // By default, treat "All" as selected (no filter)
+  allOpt.selected = true;
+
+  // Also refresh popup tables if present
+  buildKaipaiCategoryTables();
+}
+
+function getKaipaiSelectedCategories() {
+  if (!kaipaiCategoryFilter) return [];
+  const selected = Array.from(kaipaiCategoryFilter.selectedOptions);
+  const hasAll = selected.some((o) => o.value === '__all__');
+
+  // If only All is selected, treat as no category filter
+  if (hasAll && selected.length === 1) return [];
+
+  return selected
+    .filter((o) => o.value !== '__all__')
+    .map((o) => o.value);
+}
+
+// ---------- AUTH ----------
+
+function showScreenLogin() {
+  if (!screenLogin || !screenMain) return;
+  screenLogin.classList.add('active');
+  screenMain.classList.remove('active');
+}
+
+function showScreenMain() {
+  if (!screenLogin || !screenMain) return;
+  screenLogin.classList.remove('active');
+  screenMain.classList.add('active');
+}
+
+function applyUserToUI() {
+  if (state.user && topUsername) {
+    const name = [state.user.firstName, state.user.lastName].filter(Boolean).join(' ') || state.user.username;
+    topUsername.textContent = name;
+  }
+}
 
 if (authModeGroup) {
   authModeGroup.addEventListener('click', (e) => {
     const btn = e.target.closest('.chip');
     if (!btn) return;
+
     const mode = btn.getAttribute('data-auth-mode');
-    qsa('#auth-mode-group .chip').forEach((c) => c.classList.remove('chip-active'));
+    qsa('#auth-mode-group .chip').forEach((b) => b.classList.remove('chip-active'));
     btn.classList.add('chip-active');
+
     if (mode === 'login') {
       loginForm.classList.add('auth-pane-active');
       signupForm.classList.remove('auth-pane-active');
@@ -190,240 +500,1005 @@ if (authModeGroup) {
   });
 }
 
-// ---------- LOGIN FLOW (USERNAME + PIN) ----------
-
-loginForm.addEventListener('submit', (e) => {
-  e.preventDefault();
-  const username = loginUsernameInput.value.trim();
-  const pin = loginPinInput.value.trim();
-
-  if (!username) {
-    alert('Enter a username');
-    return;
-  }
-  if (!/^\d{6}$/.test(pin)) {
-    alert('PIN must be exactly 6 digits');
-    return;
-  }
-
-  const stored = JSON.parse(localStorage.getItem(STORAGE_KEYS.USER) || 'null');
-
-  if (!stored || !stored.username || !stored.pin) {
-    alert('No user found. Please use "New user signup" first.');
-    return;
-  }
-
-  if (stored.username !== username) {
-    alert('Username not matching existing account in this browser.');
-    return;
-  }
-  if (stored.pin !== pin) {
-    alert('Wrong PIN. Please try again.');
-    return;
-  }
-
-  state.user = stored;
-
-  persistState();
-  enterApp();
-});
-
-// ---------- SIGNUP FLOW ----------
-
 if (signupForm) {
-  signupForm.addEventListener('submit', (e) => {
+  signupForm.addEventListener('submit', async (e) => {
     e.preventDefault();
+
+    const firstName = signupFirstNameInput.value.trim();
+    const lastName = signupLastNameInput.value.trim();
     const username = signupUsernameInput.value.trim();
     const pin = signupPinInput.value.trim();
     const phone = signupPhoneInput.value.trim();
     const email = signupEmailInput.value.trim();
+    const language = signupLanguageSelect.value || 'en';
 
-    if (!username || !pin || !phone || !email) {
-      alert('Please fill all fields');
-      return;
-    }
-    if (!/^\d{6}$/.test(pin)) {
-      alert('PIN must be exactly 6 digits');
-      return;
-    }
-    if (!/^\d{7,15}$/.test(phone)) {
-      alert('Enter a valid phone number');
+    if (!email) {
+      alert('Please enter a valid email.');
       return;
     }
 
-    state.user = {
-      username,
-      pin,
-      name: username,
-      phone,
-      email,
-    };
+    if (!username || !pin || pin.length !== 6 || !/^[0-9]{6}$/.test(pin)) {
+      alert('Please enter a valid username and 6 digit PIN.');
+      return;
+    }
 
-    persistState();
-    enterApp();
+    if (!supabaseClient) {
+      alert('Supabase client not available.');
+      return;
+    }
+
+    try {
+      // Create auth user with email + PIN
+      const { data, error } = await supabaseClient.auth.signUp({
+        email,
+        password: pin,
+      });
+      if (error) {
+        alert('Signup failed: ' + error.message);
+        return;
+      }
+      const user = data.user;
+      if (!user) {
+        alert('Signup failed: no user returned.');
+        return;
+      }
+
+      // Create profile row
+      await supabaseClient.from('profiles').upsert({
+        id: user.id,
+        username,
+        first_name: firstName,
+        last_name: lastName,
+        phone,
+        language,
+      });
+
+      // Create default settings row
+      await supabaseClient.from('settings').upsert({
+        user_id: user.id,
+        income_categories: DEFAULT_SETTINGS.incomeCategories,
+        expense_categories: DEFAULT_SETTINGS.expenseCategories,
+        country: DEFAULT_SETTINGS.country,
+        language,
+        custom_languages: DEFAULT_SETTINGS.customLanguages,
+      });
+
+      state.user = {
+        id: user.id,
+        firstName,
+        lastName,
+        username,
+        phone,
+        email,
+        language,
+      };
+
+      state.settings = { ...DEFAULT_SETTINGS, language };
+      state.transactions = [];
+
+      await persistState();
+      applyUserToUI();
+      applyLanguage();
+      showScreenMain();
+    } catch (err) {
+      console.error('Signup error', err);
+      alert('Signup failed. Please try again.');
+    }
   });
 }
 
-// ---------- APP NAVIGATION ----------
+if (loginForm) {
+  loginForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const username = loginUsernameInput.value.trim();
+    const pin = loginPinInput.value.trim();
 
-function enterApp() {
-  screenLogin.classList.remove('active');
-  screenMain.classList.add('active');
-  topUsername.textContent = state.user ? `Hi, ${state.user.name}` : '';
-  fillProfileForm();
-  renderCategoryDropdowns();
-  renderCategoryChips();
-  renderTransactions();
+    if (!username || !pin) {
+      alert('Please enter username and PIN.');
+      return;
+    }
+
+    if (!supabaseClient) {
+      alert('Supabase client not available.');
+      return;
+    }
+
+    try {
+      // Find profile by username to get the email
+      const { data: profiles, error: profErr } = await supabaseClient
+        .from('profiles')
+        .select('*')
+        .eq('username', username)
+        .limit(1);
+
+      if (profErr) {
+        console.error('Profile lookup error', profErr);
+        alert('Login failed.');
+        return;
+      }
+
+      const profile = profiles && profiles[0];
+      if (!profile) {
+        alert('No user found with that username. Please sign up.');
+        return;
+      }
+
+      const email = profile.email || profile.username; // username might be email if you chose that
+
+      const { data: signInData, error: signInErr } = await supabaseClient.auth.signInWithPassword({
+        email,
+        password: pin,
+      });
+
+      if (signInErr) {
+        console.error('Sign-in error', signInErr);
+        alert('Invalid username or PIN.');
+        return;
+      }
+
+      if (!signInData.user) {
+        alert('Login failed.');
+        return;
+      }
+
+      // Reload full state (user, settings, transactions) from Supabase
+      await loadState();
+
+      applyUserToUI();
+      applyLanguage();
+      renderTransactions();
+      showScreenMain();
+    } catch (err) {
+      console.error('Login error', err);
+      alert('Login failed. Please try again.');
+    }
+  });
+}
+
+// ---------- NAVIGATION ----------
+
+if (bottomNav) {
+  bottomNav.addEventListener('click', (e) => {
+    const btn = e.target.closest('.nav-item');
+    if (!btn) return;
+    const target = btn.getAttribute('data-target');
+
+    qsa('.bottom-nav .nav-item').forEach((b) => b.classList.remove('active'));
+    btn.classList.add('active');
+
+    [tabInward, tabOutward, tabKaipai].forEach((t) => t && t.classList.remove('active'));
+    if (target === 'inward') tabInward.classList.add('active');
+    else if (target === 'outward') tabOutward.classList.add('active');
+    else if (target === 'kaipai') tabKaipai.classList.add('active');
+  });
+}
+
+// ---------- TRANSACTIONS ----------
+
+function renderTransactions() {
+  let totalIn = 0;
+  let totalOut = 0;
+  listInward.innerHTML = '';
+  listOutward.innerHTML = '';
+
+  const sorted = [...state.transactions].sort((a, b) => new Date(b.date) - new Date(a.date));
+
+  sorted.forEach((t) => {
+    const li = document.createElement('li');
+    li.className = 'tx-item';
+    li.innerHTML = `
+      <div class="tx-main">
+        <div class="tx-row1">
+          <span class="tx-amount">${formatCurrency(t.amount)}</span>
+          <span class="tx-date">${t.date}</span>
+        </div>
+        <div class="tx-row2">
+          <span class="tx-cat">${t.category}</span>
+          <span class="tx-note">${t.note || ''}</span>
+        </div>
+      </div>
+      <div class="tx-actions">
+        <button type="button" class="icon-button tx-edit" data-id="${t.id}">✏️</button>
+        <button type="button" class="icon-button tx-delete" data-id="${t.id}">🗑️</button>
+      </div>
+    `;
+
+    if (t.kind === 'in') {
+      totalIn += t.amount;
+      listInward.appendChild(li);
+    } else {
+      totalOut += t.amount;
+      listOutward.appendChild(li);
+    }
+  });
+
+  totalInwardEl.textContent = formatCurrency(totalIn);
+  totalOutwardEl.textContent = formatCurrency(totalOut);
+
   updateKaipai();
+  initKaipaiCategoryFilter();
 }
 
-function switchTab(id) {
-  qsa('.tab').forEach((t) => t.classList.remove('active'));
-  if (id === 'inward') tabInward.classList.add('active');
-  if (id === 'outward') tabOutward.classList.add('active');
-  if (id === 'kaipai') tabKaipai.classList.add('active');
+function openTxEditModal(id) {
+  if (!txEditModal || !txEditForm) return;
+  const tx = state.transactions.find((t) => t.id === id);
+  if (!tx) return;
 
-  qsa('.nav-item').forEach((b) => b.classList.remove('active'));
-  qsa(`.nav-item[data-target="${id}"]`)[0]?.classList.add('active');
+  txEditIdInput.value = tx.id;
+  txEditAmountInput.value = tx.amount;
+  txEditDateInput.value = tx.date;
+  txEditCategoryInput.value = tx.category;
+  txEditNoteInput.value = tx.note || '';
+
+  txEditModal.classList.remove('hidden');
 }
 
-bottomNav.addEventListener('click', (e) => {
-  const btn = e.target.closest('.nav-item');
-  if (!btn) return;
-  const target = btn.getAttribute('data-target');
-  switchTab(target);
+function closeTxEditModal() {
+  if (!txEditModal) return;
+  txEditModal.classList.add('hidden');
+}
+
+if (txEditCloseBtn) {
+  txEditCloseBtn.addEventListener('click', () => {
+    closeTxEditModal();
+  });
+}
+
+if (txEditForm) {
+  txEditForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const id = txEditIdInput.value;
+    const tx = state.transactions.find((t) => t.id === id);
+    if (!tx) {
+      closeTxEditModal();
+      return;
+    }
+
+    const amount = Number(txEditAmountInput.value);
+    const date = txEditDateInput.value || todayDateInput();
+    const category = txEditCategoryInput.value.trim() || 'Other';
+    const note = txEditNoteInput.value.trim();
+
+    if (!amount || amount <= 0) {
+      alert('Please enter a valid amount.');
+      return;
+    }
+
+    tx.amount = amount;
+    tx.date = date;
+    tx.category = category;
+    tx.note = note;
+
+    persistState();
+    renderTransactions();
+    closeTxEditModal();
+  });
+}
+
+[listInward, listOutward].forEach((ul) => {
+  if (!ul) return;
+  ul.addEventListener('click', (e) => {
+    const editBtn = e.target.closest('.tx-edit');
+    if (editBtn) {
+      const id = editBtn.getAttribute('data-id');
+      openTxEditModal(id);
+      return;
+    }
+
+    const deleteBtn = e.target.closest('.tx-delete');
+    if (deleteBtn) {
+      const id = deleteBtn.getAttribute('data-id');
+      state.transactions = state.transactions.filter((t) => t.id !== id);
+      persistState();
+      renderTransactions();
+    }
+  });
 });
 
-// ---------- SETTINGS ----------
+if (formInward) {
+  formInward.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const amount = Number(inwardAmount.value);
+    const date = inwardDate.value || todayDateInput();
+    const category = inwardCategory.value || 'Other';
+    const note = inwardNote.value.trim();
 
-btnOpenSettings.addEventListener('click', () => {
-  screenSettings.classList.remove('hidden');
-  fillProfileForm();
-  fillRegionForm();
-  renderCategoryChips();
-});
+    if (!amount || amount <= 0) {
+      alert('Please enter a valid amount.');
+      return;
+    }
 
-btnCloseSettings.addEventListener('click', () => {
-  screenSettings.classList.add('hidden');
-});
+    state.transactions.push({
+      id: uid(),
+      kind: 'in',
+      amount,
+      date,
+      category,
+      note,
+    });
+
+    persistState();
+    formInward.reset();
+    inwardDate.value = date;
+    renderTransactions();
+  });
+}
+
+if (formOutward) {
+  formOutward.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const mode = (outwardKindSelect && outwardKindSelect.value) || 'expense';
+    const date = outwardDate.value || todayDateInput();
+    let amount;
+    let category;
+    const note = outwardNote.value.trim();
+
+    if (mode === 'investment') {
+      const qty = Number(invQtyOutward && invQtyOutward.value);
+      const buy = Number(invBuyOutward && invBuyOutward.value);
+      amount = Number(outwardAmount.value) || (qty && buy ? qty * buy : 0);
+      const symbol = (invSymbolOutward && invSymbolOutward.value.trim()) || 'Investment';
+      category = `Investment - ${symbol}`;
+    } else {
+      amount = Number(outwardAmount.value);
+      category = outwardCategory.value || 'Other';
+    }
+
+    if (!amount || amount <= 0) {
+      alert('Please enter a valid amount.');
+      return;
+    }
+
+    state.transactions.push({
+      id: uid(),
+      kind: 'out',
+      amount,
+      date,
+      category,
+      note,
+    });
+
+    persistState();
+    formOutward.reset();
+    outwardDate.value = date;
+    renderTransactions();
+  });
+}
+
+if (outwardKindSelect) {
+  outwardKindSelect.addEventListener('change', () => {
+    const mode = outwardKindSelect.value;
+    if (expenseFields && investmentFields) {
+      if (mode === 'investment') {
+        expenseFields.classList.add('hidden');
+        investmentFields.classList.remove('hidden');
+      } else {
+        expenseFields.classList.remove('hidden');
+        investmentFields.classList.add('hidden');
+      }
+    }
+  });
+}
+
+// ---------- KAIPAI ANALYTICS (simplified) ----------
+
+function filterForKaipai() {
+  const monthVal = (inputMonth && inputMonth.value) || thisMonthInput();
+  const [yearStr, monthStr] = monthVal.split('-');
+  const year = Number(yearStr);
+  const month = Number(monthStr);
+
+  const activeRangeBtn = rangeGroup && rangeGroup.querySelector('.chip-active');
+  const range = (activeRangeBtn && activeRangeBtn.getAttribute('data-range')) || 'month';
+
+  return state.transactions.filter((t) => {
+    const d = new Date(t.date);
+    if (Number.isNaN(d.getTime())) return false;
+
+    const matchesRange =
+      range === 'year'
+        ? d.getFullYear() === year
+        : d.getFullYear() === year && d.getMonth() + 1 === month;
+
+    // Category selections should NOT filter the base set here;
+    // they only control how outward amounts are broken down later.
+    return matchesRange;
+  });
+}
+
+function updateKaipai() {
+  if (!inputMonth) return;
+  if (!inputMonth.value) inputMonth.value = thisMonthInput();
+
+  const filtered = filterForKaipai();
+  let sumInFiltered = 0;
+  let sumOutFiltered = 0;
+
+  const perCategoryOut = {};
+
+  const selectedCategories = getKaipaiSelectedCategories();
+
+  filtered.forEach((t) => {
+    if (t.kind === 'in') {
+      // Inward for the view ignores category filter: always count
+      sumInFiltered += t.amount;
+    } else {
+      // Outward respects category filter (if any)
+      if (!selectedCategories.length || selectedCategories.includes(t.category)) {
+        sumOutFiltered += t.amount;
+        const key = t.category || 'Other';
+        perCategoryOut[key] = (perCategoryOut[key] || 0) + t.amount;
+      }
+    }
+  });
+
+  let totalIn = 0;
+  let totalOut = 0;
+  state.transactions.forEach((t) => {
+    if (t.kind === 'in') totalIn += t.amount;
+    else totalOut += t.amount;
+  });
+
+  if (kpiInward) kpiInward.textContent = formatCurrency(totalIn);
+  if (kpiOutward) kpiOutward.textContent = formatCurrency(totalOut);
+  if (kpiNet) kpiNet.textContent = formatCurrency(totalIn - totalOut);
+
+  if (kpiInwardRange) kpiInwardRange.textContent = formatCurrency(sumInFiltered);
+  if (kpiOutwardRange) kpiOutwardRange.textContent = formatCurrency(sumOutFiltered);
+  if (kpiNetRange) kpiNetRange.textContent = formatCurrency(sumInFiltered - sumOutFiltered);
+
+  if (kaipaiSelectedChips) {
+    kaipaiSelectedChips.innerHTML = '';
+
+    const rangeLabelChip = document.createElement('span');
+    rangeLabelChip.className = 'chip-pill';
+    const activeRangeBtn = rangeGroup && rangeGroup.querySelector('.chip-active');
+    const rangeLabel = (activeRangeBtn && activeRangeBtn.textContent.trim()) || 'Monthly';
+    rangeLabelChip.textContent = rangeLabel;
+    kaipaiSelectedChips.appendChild(rangeLabelChip);
+
+    const periodChip = document.createElement('span');
+    periodChip.className = 'chip-pill';
+    periodChip.textContent = inputMonth.value;
+    kaipaiSelectedChips.appendChild(periodChip);
+
+    if (selectedCategories.length) {
+      selectedCategories.forEach((name) => {
+        const catChip = document.createElement('span');
+        catChip.className = 'chip-pill';
+
+        catChip.textContent = `${name} ×`;
+        catChip.setAttribute('data-category', name);
+        kaipaiSelectedChips.appendChild(catChip);
+      });
+    } else {
+      const catChip = document.createElement('span');
+      catChip.className = 'chip-pill';
+
+      catChip.textContent = 'All categories';
+      kaipaiSelectedChips.appendChild(catChip);
+    }
+  }
+
+  // Handle graph visibility
+  if (kaipaiShowGraph && !kaipaiShowGraph.checked) {
+    if (barCanvas) barCanvas.classList.add('hidden');
+    if (state.charts.bar && state.charts.bar.destroy) {
+      state.charts.bar.destroy();
+      state.charts.bar = null;
+    }
+    return;
+  }
+
+  if (!barCanvas || !kaipaiGraphsContainer) return;
+  barCanvas.classList.remove('hidden');
+
+  // Decide which categories appear on the combined graph
+  const activeCats = getKaipaiSelectedCategories();
+  const outwardCats = Object.keys(perCategoryOut);
+
+  // Only show categories that actually have outward amounts.
+  // If some selected categories are income-only (no outward), they won't appear as bars.
+  let graphCategories = [];
+  if (activeCats.length) {
+    graphCategories = activeCats.filter((name) => outwardCats.includes(name));
+  }
+  if (!graphCategories.length) {
+    graphCategories = outwardCats;
+  }
+
+  if (!graphCategories.length) {
+    if (state.charts.bar && state.charts.bar.destroy) {
+      state.charts.bar.destroy();
+      state.charts.bar = null;
+    }
+    return;
+  }
+
+  // Build labels and data: first bar = Inward (green), then one red bar per category
+  const labels = ['Inward', ...graphCategories];
+  const data = [sumInFiltered, ...graphCategories.map((name) => perCategoryOut[name] || 0)];
+
+  // Percentages: inward = 100% (when > 0), outward = (out / inward) * 100
+  const percents = data.map((val, idx) => {
+    if (idx === 0) return sumInFiltered > 0 ? 100 : 0;
+    if (!sumInFiltered) return 0;
+    return (val / sumInFiltered) * 100;
+  });
+
+  state.charts.bar = renderBarChart(barCanvas, labels, data, percents);
+}
+
+if (inputMonth) {
+  inputMonth.addEventListener('change', updateKaipai);
+}
+
+if (rangeGroup) {
+  rangeGroup.addEventListener('click', (e) => {
+    const btn = e.target.closest('.chip');
+    if (!btn) return;
+
+    qsa('#kaipai-range-group .chip').forEach((b) => b.classList.remove('chip-active'));
+    btn.classList.add('chip-active');
+    updateKaipai();
+  });
+}
+
+if (kaipaiCategoryFilter) {
+  kaipaiCategoryFilter.addEventListener('change', updateKaipai);
+}
+
+if (kaipaiSelectedChips && kaipaiCategoryFilter) {
+  kaipaiSelectedChips.addEventListener('click', (e) => {
+    const chip = e.target.closest('[data-category]');
+    if (!chip) return;
+
+    const cat = chip.getAttribute('data-category');
+    const opt = Array.from(kaipaiCategoryFilter.options).find((o) => o.value === cat);
+    if (opt) {
+      opt.selected = false;
+    }
+
+    // If nothing selected after removal, revert to All
+    if (!kaipaiCategoryFilter.selectedOptions.length) {
+      const allOption = Array.from(kaipaiCategoryFilter.options).find((o) => o.value === '__all__');
+      if (allOption) allOption.selected = true;
+    }
+
+    updateKaipai();
+  });
+}
+
+if (kaipaiShowGraph) {
+  kaipaiShowGraph.addEventListener('change', updateKaipai);
+}
+
+// ---------- KAIPAI CATEGORY MODAL EVENTS ----------
+
+// Expose open helper for inline onclick in HTML
+if (typeof window !== 'undefined') {
+  window.openKaipaiCategoryModal = openKaipaiCategoryModal;
+}
+
+// Wire up open button (in case we want JS-based open later)
+if (kaipaiOpenCategoryPopup) {
+  kaipaiOpenCategoryPopup.addEventListener('click', (e) => {
+    e.preventDefault();
+    openKaipaiCategoryModal();
+  });
+}
+
+// Close / cancel buttons
+if (kaipaiCategoryClose) {
+  kaipaiCategoryClose.addEventListener('click', () => {
+    closeKaipaiCategoryModal();
+  });
+}
+
+if (kaipaiCategoryCancel) {
+  kaipaiCategoryCancel.addEventListener('click', () => {
+    closeKaipaiCategoryModal();
+  });
+}
+
+// Select-all checkboxes: toggle all rows in each table
+if (kaipaiInwardAll && kaipaiInwardCategoryBody) {
+  kaipaiInwardAll.addEventListener('change', () => {
+    const checked = kaipaiInwardAll.checked;
+    kaipaiInwardCategoryBody.querySelectorAll('input[type="checkbox"]').forEach((cb) => {
+      cb.checked = checked;
+    });
+  });
+}
+
+if (kaipaiOutwardAll && kaipaiOutwardCategoryBody) {
+  kaipaiOutwardAll.addEventListener('change', () => {
+    const checked = kaipaiOutwardAll.checked;
+    kaipaiOutwardCategoryBody.querySelectorAll('input[type="checkbox"]').forEach((cb) => {
+      cb.checked = checked;
+    });
+  });
+}
+
+// Apply button: sync checked categories back to hidden select & refresh Kaipai
+if (kaipaiCategoryApply && kaipaiCategoryFilter) {
+  kaipaiCategoryApply.addEventListener('click', () => {
+    const inputs = [
+      ...kaipaiInwardCategoryBody.querySelectorAll('input[type="checkbox"]'),
+      ...kaipaiOutwardCategoryBody.querySelectorAll('input[type="checkbox"]'),
+    ];
+
+    const selectedNames = inputs
+      .filter((cb) => cb.checked)
+      .map((cb) => cb.getAttribute('data-kaipai-cat'))
+      .filter(Boolean);
+
+    // Clear existing selection
+    Array.from(kaipaiCategoryFilter.options).forEach((opt) => {
+      opt.selected = false;
+    });
+
+    if (!selectedNames.length) {
+      // When nothing selected, treat as All
+      const allOpt = Array.from(kaipaiCategoryFilter.options).find((o) => o.value === '__all__');
+      if (allOpt) allOpt.selected = true;
+    } else {
+      // Ensure the select has options for these categories (it should, but be defensive)
+      selectedNames.forEach((name) => {
+        let opt = Array.from(kaipaiCategoryFilter.options).find((o) => o.value === name);
+        if (!opt) {
+          opt = document.createElement('option');
+          opt.value = name;
+          opt.textContent = name;
+          kaipaiCategoryFilter.appendChild(opt);
+        }
+        opt.selected = true;
+      });
+    }
+
+    updateKaipai();
+    closeKaipaiCategoryModal();
+  });
+}
+
+function renderBarChart(canvasEl, labels, data, percents) {
+  if (!canvasEl || !window.Chart) return null;
+
+  if (state.charts.bar && state.charts.bar.destroy) {
+    state.charts.bar.destroy();
+  }
+
+  const chart = new Chart(canvasEl, {
+    type: 'bar',
+    data: {
+      // First bar = Inward (green), rest = Outward per category (red)
+      labels,
+      datasets: [
+        {
+          label: 'Inward / Outward',
+          data,
+          backgroundColor: data.map((_, idx) => (idx === 0 ? '#22c55e' : '#ef4444')),
+          borderRadius: 8,
+        },
+      ],
+    },
+    options: {
+      plugins: { legend: { display: false } },
+      scales: {
+        x: { grid: { display: false } },
+        y: { ticks: { display: false }, grid: { color: 'rgba(55,65,81,0.5)' } },
+      },
+    },
+    plugins: [
+      {
+        id: 'kaipaiValueLabels',
+        afterDatasetsDraw(c) {
+          const { ctx } = c;
+          const dataset = c.data.datasets[0];
+          if (!dataset) return;
+
+          ctx.save();
+          ctx.fillStyle = '#e5e7eb';
+          ctx.font = '10px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'bottom';
+
+          dataset.data.forEach((v, i) => {
+            const meta = c.getDatasetMeta(0).data[i];
+            if (!meta || !meta.x || !meta.y) return;
+
+            const p = Array.isArray(percents) ? percents[i] : null;
+            const label = p != null ? `${p.toFixed(1)}%` : '';
+            if (!label) return;
+
+            ctx.fillText(label, meta.x, meta.y - 4);
+          });
+
+          ctx.restore();
+        },
+      },
+    ],
+  });
+  return chart;
+}
+
+// ---------- EXPORT / IMPORT ----------
+
+if (btnExportCsv) {
+  btnExportCsv.addEventListener('click', () => {
+    if (!state.transactions.length) {
+      alert('No data to export');
+      return;
+    }
+    const header = ['Type', 'Amount', 'Date', 'Category', 'Note'];
+    const rows = state.transactions.map((t) => [
+      t.kind === 'in' ? 'Inward' : 'Outward',
+      t.amount,
+      t.date,
+      t.category,
+      t.note || '',
+    ]);
+
+    const csv = [header, ...rows]
+      .map((r) => r.map((c) => '"' + String(c).replace(/"/g, '""') + '"').join(','))
+      .join('\n');
+
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'kaipai-expenses.csv';
+    a.click();
+    URL.revokeObjectURL(url);
+  });
+}
+
+if (btnExportPdf) {
+  btnExportPdf.addEventListener('click', () => {
+    if (!state.transactions.length) {
+      alert('No data to export');
+      return;
+    }
+    const { jsPDF } = window.jspdf || {};
+    if (!jsPDF) {
+      alert('PDF library failed to load');
+      return;
+    }
+    const doc = new jsPDF();
+    doc.setFontSize(14);
+    doc.text('Kaipai Expense Report', 14, 16);
+    doc.setFontSize(10);
+    doc.text(new Date().toLocaleString(), 14, 22);
+
+    const rows = state.transactions.map((t) => [
+      t.kind === 'in' ? 'Inward' : 'Outward',
+      formatCurrency(t.amount),
+      new Date(t.date).toLocaleDateString('en-IN'),
+      t.category,
+      t.note || '',
+    ]);
+
+    let y = 30;
+    doc.setFontSize(9);
+    doc.text('Type', 14, y);
+    doc.text('Amount', 40, y);
+    doc.text('Date', 80, y);
+    doc.text('Category', 110, y);
+    doc.text('Note', 150, y);
+    y += 4;
+    doc.setLineWidth(0.2);
+    doc.line(14, y, 196, y);
+    y += 4;
+
+    rows.forEach((row) => {
+      if (y > 280) {
+        doc.addPage();
+        y = 20;
+      }
+      doc.text(String(row[0]), 14, y);
+      doc.text(String(row[1]), 40, y);
+      doc.text(String(row[2]), 80, y);
+      doc.text(String(row[3]), 110, y);
+      doc.text(String(row[4]).slice(0, 40), 150, y);
+      y += 5;
+    });
+
+    doc.save('kaipai-expenses.pdf');
+  });
+}
+
+let pendingImportRows = [];
+
+if (inputImportCsv) {
+  inputImportCsv.addEventListener('change', (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      const text = String(reader.result || '');
+      const lines = text.split(/\r?\n/).filter(Boolean);
+      if (lines.length <= 1) {
+        alert('No rows found in CSV');
+        return;
+      }
+      const dataLines = lines.slice(1);
+      const rows = [];
+      dataLines.forEach((line) => {
+        const cols = line.split(',').map((c) => c.replace(/^"|"$/g, ''));
+        if (cols.length < 4) return;
+        const [type, amountStr, dateStr, category, note] = cols;
+        const amount = Number(amountStr);
+        if (!amount || !dateStr) return;
+        rows.push({
+          kind: /inward/i.test(type) ? 'in' : 'out',
+          amount,
+          date: dateStr,
+          category: category || 'Other',
+          note: note || '',
+        });
+      });
+
+      if (!rows.length) {
+        alert('No valid rows found');
+        return;
+      }
+      pendingImportRows = rows;
+
+      if (importPreviewCount) {
+        importPreviewCount.textContent = `Found ${rows.length} rows ready to import.`;
+      }
+      if (importPreviewBody) {
+        importPreviewBody.innerHTML = '';
+        rows.forEach((row) => {
+          const tr = document.createElement('tr');
+          tr.innerHTML = `
+            <td>${row.kind === 'in' ? 'Inward' : 'Outward'}</td>
+            <td>${formatCurrency(row.amount)}</td>
+            <td>${row.date}</td>
+            <td>${row.category}</td>
+            <td>${row.note}</td>
+          `;
+          importPreviewBody.appendChild(tr);
+        });
+      }
+
+      if (importModal) importModal.classList.remove('hidden');
+    };
+    reader.readAsText(file);
+  });
+}
+
+if (btnImportCancel && importModal) {
+  btnImportCancel.addEventListener('click', () => {
+    importModal.classList.add('hidden');
+    pendingImportRows = [];
+  });
+}
+
+if (btnImportConfirm && importModal) {
+  btnImportConfirm.addEventListener('click', () => {
+    if (!pendingImportRows.length) {
+      importModal.classList.add('hidden');
+      return;
+    }
+    pendingImportRows.forEach((r) => {
+      state.transactions.push({
+        id: uid(),
+        ...r,
+      });
+    });
+    pendingImportRows = [];
+    persistState();
+    renderTransactions();
+    importModal.classList.add('hidden');
+  });
+}
+
+// ---------- SETTINGS / SIGN OUT ----------
+
+if (btnOpenSettings && screenSettings) {
+  btnOpenSettings.addEventListener('click', () => {
+    screenSettings.classList.remove('hidden');
+  });
+}
+
+if (btnCloseSettings && screenSettings) {
+  btnCloseSettings.addEventListener('click', () => {
+    screenSettings.classList.add('hidden');
+  });
+}
 
 if (btnSignout) {
-  btnSignout.addEventListener('click', () => {
-    // Keep stored user and data, just go back to login screen
-    screenSettings.classList.add('hidden');
-    screenMain.classList.remove('active');
-    screenLogin.classList.add('active');
+  btnSignout.addEventListener('click', async () => {
+    if (supabaseClient) {
+      await supabaseClient.auth.signOut();
+    }
+    state.user = null;
+    state.transactions = [];
+    state.settings = { ...DEFAULT_SETTINGS };
+    await persistState();
+    showScreenLogin();
   });
 }
 
 if (btnDeleteAccount) {
   btnDeleteAccount.addEventListener('click', () => {
-    if (!confirm('Delete account and all Kaipai entries from this browser?')) return;
+    if (!confirm('This will delete your saved user and all transactions on this browser. Continue?')) {
+      return;
+    }
     state.user = null;
     state.transactions = [];
-    localStorage.removeItem(STORAGE_KEYS.USER);
-    localStorage.removeItem(STORAGE_KEYS.TX);
+    state.settings = { ...DEFAULT_SETTINGS };
     persistState();
-    screenSettings.classList.add('hidden');
-    screenMain.classList.remove('active');
-    screenLogin.classList.add('active');
+    initCategoryDropdowns();
+    renderTransactions();
+    showScreenLogin();
   });
 }
 
-function fillProfileForm() {
-  if (!state.user) return;
-  profileName.value = state.user.name || state.user.username || '';
-  profilePhone.value = state.user.phone || '';
-  profileEmail.value = state.user.email || '';
-}
+// ---------- SETTINGS: REGION & LANGUAGE ----------
 
-function fillRegionForm() {
-  if (!settingCountry || !settingLanguage) return;
+const COUNTRY_OPTIONS = [
+  { code: 'IN', name: 'India' },
+  { code: 'US', name: 'United States' },
+  { code: 'GB', name: 'United Kingdom' },
+  { code: 'SG', name: 'Singapore' },
+];
 
-  const COUNTRY_OPTIONS = [
-    { code: 'IN', name: 'India' },
-    { code: 'US', name: 'United States' },
-    { code: 'AE', name: 'United Arab Emirates' },
-    { code: 'GB', name: 'United Kingdom' },
-    { code: 'CA', name: 'Canada' },
-    { code: 'AU', name: 'Australia' },
-    { code: 'SG', name: 'Singapore' },
-    { code: 'DE', name: 'Germany' },
-    { code: 'FR', name: 'France' },
-    { code: 'ES', name: 'Spain' },
-    { code: 'BR', name: 'Brazil' },
-    { code: 'JP', name: 'Japan' },
-    { code: 'CN', name: 'China' },
-  ];
+const LANGUAGE_OPTIONS = [
+  { code: 'en', name: 'English' },
+  { code: 'ta', name: 'Tamil' },
+  { code: 'hi', name: 'Hindi' },
+  { code: 'es', name: 'Spanish' },
+  { code: 'ar', name: 'Arabic' },
+  { code: 'ml', name: 'Malayalam' },
+];
 
-  const LANGUAGE_OPTIONS = [
-    { code: 'en', name: 'English' },
-    { code: 'ta', name: 'Tamil' },
-    { code: 'hi', name: 'Hindi' },
-    { code: 'es', name: 'Spanish' },
-    { code: 'ar', name: 'Arabic' },
-    { code: 'ml', name: 'Malayalam' },
-    { code: 'fr', name: 'French' },
-    { code: 'de', name: 'German' },
-    { code: 'pt', name: 'Portuguese' },
-    { code: 'zh', name: 'Chinese' },
-    { code: 'ja', name: 'Japanese' },
-  ];
-
-  // populate countries once
-  if (!settingCountry.options.length) {
+function renderRegionLanguageSettings() {
+  if (settingCountry) {
+    settingCountry.innerHTML = '';
     COUNTRY_OPTIONS.forEach((c) => {
       const opt = document.createElement('option');
       opt.value = c.code;
       opt.textContent = c.name;
+      if (state.settings.country === c.code) opt.selected = true;
       settingCountry.appendChild(opt);
-      if (signupCountrySelect) {
-        const opt2 = document.createElement('option');
-        opt2.value = c.code;
-        opt2.textContent = c.name;
-        signupCountrySelect.appendChild(opt2);
-      }
     });
   }
 
-  const currentCountry = state.settings.country || 'IN';
-  settingCountry.value = currentCountry;
-  if (signupCountrySelect) signupCountrySelect.innerHTML = '';
+  if (settingLanguage) {
+    settingLanguage.innerHTML = '';
+    LANGUAGE_OPTIONS.forEach((l) => {
+      const opt = document.createElement('option');
+      opt.value = l.code;
+      opt.textContent = l.name;
+      if (state.settings.language === l.code) opt.selected = true;
+      settingLanguage.appendChild(opt);
+    });
+  }
 
-  // merge base languages with custom languages
-  const custom = Array.isArray(state.settings.customLanguages) ? state.settings.customLanguages : [];
-  const allLangsMap = new Map();
-  LANGUAGE_OPTIONS.forEach((l) => allLangsMap.set(l.code, l));
-  custom.forEach((l) => {
-    if (!allLangsMap.has(l.code)) allLangsMap.set(l.code, l);
-  });
-
-  const allLangs = Array.from(allLangsMap.values());
-
-  // populate languages
-  settingLanguage.innerHTML = '';
-  allLangs.forEach((l) => {
-    const opt = document.createElement('option');
-    opt.value = l.code;
-    opt.textContent = l.name;
-    settingLanguage.appendChild(opt);
-  });
-
-  const currentLang = state.settings.language || 'en';
-  settingLanguage.value = currentLang;
-
-  renderCustomLanguageChips();
+  if (settingLanguageCustomList) {
+    settingLanguageCustomList.innerHTML = '';
+    (state.settings.customLanguages || []).forEach((name) => {
+      const li = document.createElement('li');
+      li.className = 'chip-pill';
+      li.innerHTML = `<span>${name}</span>`;
+      settingLanguageCustomList.appendChild(li);
+    });
+  }
 }
 
-if (formRegion && settingCountry && settingLanguage) {
+if (settingCountry) {
   settingCountry.addEventListener('change', () => {
-    state.settings.country = settingCountry.value;
+    state.settings.country = settingCountry.value || 'IN';
     persistState();
-    fillRegionForm();
   });
+}
 
+if (settingLanguage) {
   settingLanguage.addEventListener('change', () => {
-    state.settings.language = settingLanguage.value;
+    state.settings.language = settingLanguage.value || 'en';
     persistState();
     applyLanguage();
   });
@@ -431,372 +1506,122 @@ if (formRegion && settingCountry && settingLanguage) {
 
 if (btnAddLanguage && settingLanguageManual) {
   btnAddLanguage.addEventListener('click', () => {
-    const name = settingLanguageManual.value.trim();
-    if (!name) return;
-    const code = name.toLowerCase().slice(0, 5).replace(/\s+/g, '');
-    if (!Array.isArray(state.settings.customLanguages)) state.settings.customLanguages = [];
-    const exists = state.settings.customLanguages.some((l) => l.code === code || l.name.toLowerCase() === name.toLowerCase());
-    if (!exists) {
-      state.settings.customLanguages.push({ code, name });
+    const val = settingLanguageManual.value.trim();
+    if (!val) return;
+    const list = state.settings.customLanguages || [];
+    if (!list.includes(val)) {
+      list.push(val);
+      state.settings.customLanguages = list;
       persistState();
-      fillRegionForm();
-      settingLanguage.value = code;
-      state.settings.language = code;
-      persistState();
-      applyLanguage();
+      renderRegionLanguageSettings();
     }
     settingLanguageManual.value = '';
   });
 }
 
-function renderCustomLanguageChips() {
-  if (!settingLanguageCustomList) return;
-  settingLanguageCustomList.innerHTML = '';
-  const custom = Array.isArray(state.settings.customLanguages) ? state.settings.customLanguages : [];
-  custom.forEach((l) => {
-    const li = document.createElement('li');
-    li.className = 'chip-pill';
-    li.innerHTML = `<span>${l.name}</span><button class="chip-remove" data-lang-code="${l.code}">✕</button>`;
-    settingLanguageCustomList.appendChild(li);
-  });
+// ---------- SETTINGS: PROFILE ----------
+
+function renderProfileSettings() {
+  if (!state.user) return;
+  if (profileNameInput) profileNameInput.value = [state.user.firstName, state.user.lastName].filter(Boolean).join(' ');
+  if (profilePhoneInput) profilePhoneInput.value = state.user.phone || '';
+  if (profileEmailInput) profileEmailInput.value = state.user.email || '';
 }
 
-if (settingLanguageCustomList) {
-  settingLanguageCustomList.addEventListener('click', (e) => {
-    const btn = e.target.closest('.chip-remove');
-    if (!btn) return;
-    const code = btn.getAttribute('data-lang-code');
-    if (!Array.isArray(state.settings.customLanguages)) return;
-    state.settings.customLanguages = state.settings.customLanguages.filter((l) => l.code !== code);
-    if (state.settings.language === code) {
-      state.settings.language = 'en';
-      if (settingLanguage) settingLanguage.value = 'en';
-      applyLanguage();
-    }
-    persistState();
-    fillRegionForm();
-  });
-}
+if (formProfile) {
+  formProfile.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!state.user) return;
 
-formProfile.addEventListener('submit', (e) => {
-  e.preventDefault();
-  if (!state.user) state.user = {};
-  state.user.name = profileName.value.trim() || state.user.username;
-  state.user.phone = profilePhone.value.trim();
-  state.user.email = profileEmail.value.trim();
-  persistState();
-  topUsername.textContent = state.user.name ? `Hi, ${state.user.name}` : '';
-  alert('Profile saved');
-});
+    const name = (profileNameInput && profileNameInput.value.trim()) || '';
+    const [firstName, ...rest] = name.split(' ');
+    const lastName = rest.join(' ').trim();
 
-formAddIncomeCat.addEventListener('submit', (e) => {
-  e.preventDefault();
-  const val = inputIncomeCat.value.trim();
-  if (!val) return;
-  if (!state.settings.incomeCategories.includes(val)) {
-    state.settings.incomeCategories.push(val);
-    persistState();
-    renderCategoryChips();
-    renderCategoryDropdowns();
-  }
-  inputIncomeCat.value = '';
-});
+    state.user.firstName = firstName || state.user.firstName;
+    state.user.lastName = lastName;
+    if (profilePhoneInput) state.user.phone = profilePhoneInput.value.trim();
+    if (profileEmailInput) state.user.email = profileEmailInput.value.trim();
 
-formAddExpenseCat.addEventListener('submit', (e) => {
-  e.preventDefault();
-  const val = inputExpenseCat.value.trim();
-  if (!val) return;
-  if (!state.settings.expenseCategories.includes(val)) {
-    state.settings.expenseCategories.push(val);
-    persistState();
-    renderCategoryChips();
-    renderCategoryDropdowns();
-  }
-  inputExpenseCat.value = '';
-});
-
-function renderCategoryChips() {
-  listIncomeCats.innerHTML = '';
-  state.settings.incomeCategories.forEach((c) => {
-    const li = document.createElement('li');
-    li.className = 'chip-pill';
-    li.innerHTML = `<span>${c}</span><button class="chip-remove" data-type="income" data-value="${c}">✕</button>`;
-    listIncomeCats.appendChild(li);
-  });
-
-  listExpenseCats.innerHTML = '';
-  state.settings.expenseCategories.forEach((c) => {
-    const li = document.createElement('li');
-    li.className = 'chip-pill';
-    li.innerHTML = `<span>${c}</span><button class="chip-remove" data-type="expense" data-value="${c}">✕</button>`;
-    listExpenseCats.appendChild(li);
-  });
-}
-
-[listIncomeCats, listExpenseCats].forEach((ul) => {
-  ul.addEventListener('click', (e) => {
-    const btn = e.target.closest('.chip-remove');
-    if (!btn) return;
-    const type = btn.getAttribute('data-type');
-    const value = btn.getAttribute('data-value');
-    if (type === 'income') {
-      state.settings.incomeCategories = state.settings.incomeCategories.filter((c) => c !== value);
-    } else {
-      state.settings.expenseCategories = state.settings.expenseCategories.filter((c) => c !== value);
-    }
-    persistState();
-    renderCategoryChips();
-    renderCategoryDropdowns();
-  });
-});
-
-function renderCategoryDropdowns() {
-  inwardCategory.innerHTML = '';
-  state.settings.incomeCategories.forEach((c) => {
-    const opt = document.createElement('option');
-    opt.value = c;
-    opt.textContent = c;
-    inwardCategory.appendChild(opt);
-  });
-
-  outwardCategory.innerHTML = '';
-  state.settings.expenseCategories.forEach((c) => {
-    const opt = document.createElement('option');
-    opt.value = c;
-    opt.textContent = c;
-    outwardCategory.appendChild(opt);
-  });
-
-  renderKaipaiCategoryFilter();
-}
-
-function renderKaipaiCategoryFilter() {
-  if (!kaipaiCategoryFilter) return;
-  kaipaiCategoryFilter.innerHTML = '';
-
-  const allOpt = document.createElement('option');
-  allOpt.value = '__all_exp';
-  allOpt.textContent = 'All Expenses';
-  allOpt.selected = true;
-  kaipaiCategoryFilter.appendChild(allOpt);
-
-  state.settings.expenseCategories.forEach((c) => {
-    const opt = document.createElement('option');
-    opt.value = c;
-    opt.textContent = c;
-    kaipaiCategoryFilter.appendChild(opt);
-  });
-}
-
-// ---------- TRANSACTIONS ----------
-
-function addTransaction(kind, amount, date, category, note) {
-  const tx = {
-    id: Date.now().toString() + Math.random().toString(16).slice(2),
-    kind, // 'in' | 'out'
-    amount: Number(amount),
-    date,
-    category,
-    note,
-  };
-  state.transactions.unshift(tx);
-  persistState();
-}
-
-formInward.addEventListener('submit', (e) => {
-  e.preventDefault();
-  const amount = Number(inwardAmount.value);
-  if (!amount || amount <= 0) {
-    alert('Enter valid amount');
-    return;
-  }
-  addTransaction('in', amount, inwardDate.value, inwardCategory.value, inwardNote.value.trim());
-  inwardAmount.value = '';
-  inwardNote.value = '';
-  renderTransactions();
-  updateKaipai();
-});
-
-formOutward.addEventListener('submit', (e) => {
-  e.preventDefault();
-  const amount = Number(outwardAmount.value);
-  if (!amount || amount <= 0) {
-    alert('Enter valid amount');
-    return;
-  }
-  addTransaction('out', amount, outwardDate.value, outwardCategory.value, outwardNote.value.trim());
-  outwardAmount.value = '';
-  outwardNote.value = '';
-  renderTransactions();
-  updateKaipai();
-});
-
-function renderTransactions() {
-  listInward.innerHTML = '';
-  listOutward.innerHTML = '';
-  let totalIn = 0;
-  let totalOut = 0;
-
-  state.transactions.forEach((tx) => {
-    const li = document.createElement('li');
-    li.className = 'tx-item';
-    const sign = tx.kind === 'in' ? '+' : '-';
-    const amountClass = tx.kind === 'in' ? 'income' : 'expense';
-    const dateStr = new Date(tx.date).toLocaleDateString('en-IN', {
-      day: '2-digit',
-      month: 'short',
-    });
-    li.innerHTML = `
-      <div class="tx-main">
-        <div class="tx-note">${tx.note || tx.category}</div>
-        <div class="tx-meta">${tx.category} • ${dateStr}</div>
-      </div>
-      <div style="display:flex;align-items:center;gap:6px;">
-        <div class="tx-amount ${amountClass}">${sign}${formatCurrency(tx.amount)}</div>
-        <button class="tx-delete" data-id="${tx.id}">✕</button>
-      </div>
-    `;
-
-    if (tx.kind === 'in') {
-      listInward.appendChild(li);
-      totalIn += tx.amount;
-    } else {
-      listOutward.appendChild(li);
-      totalOut += tx.amount;
-    }
-  });
-
-  totalInwardEl.textContent = formatCurrency(totalIn);
-  totalOutwardEl.textContent = formatCurrency(totalOut);
-}
-
-[listInward, listOutward].forEach((ul) => {
-  ul.addEventListener('click', (e) => {
-    const btn = e.target.closest('.tx-delete');
-    if (!btn) return;
-    const id = btn.getAttribute('data-id');
-    state.transactions = state.transactions.filter((t) => t.id !== id);
-    persistState();
-    renderTransactions();
-    updateKaipai();
-  });
-});
-
-// ---------- KAIPAI ANALYTICS ----------
-
-rangeGroup.addEventListener('click', (e) => {
-  const btn = e.target.closest('.chip');
-  if (!btn) return;
-  qsa('.chip', rangeGroup).forEach((c) => c.classList.remove('chip-active'));
-  btn.classList.add('chip-active');
-  updateKaipai();
-});
-
-inputMonth.addEventListener('change', () => {
-  updateKaipai();
-});
-
-if (kaipaiCategoryFilter) {
-  kaipaiCategoryFilter.addEventListener('change', () => {
-    renderSelectedKaipaiChips();
-    updateKaipai();
-  });
-}
-
-function getRangeMode() {
-  const active = qs('.chip-active[data-range]');
-  return active ? active.getAttribute('data-range') : 'month';
-}
-
-function getSelectedKaipaiCategories() {
-  if (!kaipaiCategoryFilter) return null;
-  const selected = Array.from(kaipaiCategoryFilter.selectedOptions || []);
-  if (!selected.length) return null;
-  if (selected.some((o) => o.value === '__all_exp')) return null;
-  const set = new Set(selected.map((o) => o.value));
-  return set.size ? set : null;
-}
-
-function renderSelectedKaipaiChips() {
-  if (!kaipaiSelectedChips || !kaipaiCategoryFilter) return;
-  kaipaiSelectedChips.innerHTML = '';
-
-  const selected = Array.from(kaipaiCategoryFilter.selectedOptions || []);
-  if (!selected.length || selected.some((o) => o.value === '__all_exp')) {
-    const chip = document.createElement('span');
-    chip.className = 'chip-pill';
-    chip.textContent = 'All Expenses';
-    kaipaiSelectedChips.appendChild(chip);
-    return;
-  }
-
-  selected.forEach((opt) => {
-    if (opt.value === '__all_exp') return;
-    const span = document.createElement('span');
-    span.className = 'chip-pill';
-    span.innerHTML = `<span>${opt.value}</span><button class="chip-remove" data-kaipai-chip="${opt.value}">✕</button>`;
-    kaipaiSelectedChips.appendChild(span);
-  });
-}
-
-if (kaipaiSelectedChips) {
-  kaipaiSelectedChips.addEventListener('click', (e) => {
-    const btn = e.target.closest('.chip-remove');
-    if (!btn || !kaipaiCategoryFilter) return;
-    const val = btn.getAttribute('data-kaipai-chip');
-    Array.from(kaipaiCategoryFilter.options).forEach((opt) => {
-      if (opt.value === val) opt.selected = false;
-    });
-    if (!Array.from(kaipaiCategoryFilter.selectedOptions).length) {
-      const allOpt = Array.from(kaipaiCategoryFilter.options).find((o) => o.value === '__all_exp');
-      if (allOpt) allOpt.selected = true;
-    }
-    renderSelectedKaipaiChips();
-    updateKaipai();
-  });
-}
-
-function filterForKaipai() {
-  const range = getRangeMode();
-  const monthVal = inputMonth.value || thisMonthInput();
-  const yearStr = monthVal.slice(0, 4);
-
-  return state.transactions.filter((t) => {
-    const inRange = range === 'month' ? byMonthYear(t.date, monthVal) : byYear(t.date, yearStr);
-    return inRange;
-  });
-}
-
-function updateKaipai() {
-  if (!inputMonth.value) inputMonth.value = thisMonthInput();
-  const filtered = filterForKaipai();
-  const categorySet = getSelectedKaipaiCategories();
-  let sumIn = 0;
-  let sumOut = 0;
-
-  const catIn = {};
-  const catOut = {};
-
-  filtered.forEach((t) => {
-    if (t.kind === 'in') {
-      sumIn += t.amount;
-      catIn[t.category] = (catIn[t.category] || 0) + t.amount;
-    } else {
-      if (!categorySet || categorySet.has(t.category)) {
-        sumOut += t.amount;
-        catOut[t.category] = (catOut[t.category] || 0) + t.amount;
+    if (supabaseClient && state.user.id) {
+      try {
+        await supabaseClient.from('profiles').upsert({
+          id: state.user.id,
+          username: state.user.username,
+          first_name: state.user.firstName,
+          last_name: state.user.lastName,
+          phone: state.user.phone,
+          language: state.settings.language,
+        });
+      } catch (err) {
+        console.error('Profile upsert error', err);
       }
     }
+
+    await persistState();
+    applyUserToUI();
+    alert('Profile saved');
   });
-
-  kpiInward.textContent = formatCurrency(sumIn);
-  kpiOutward.textContent = formatCurrency(sumOut);
-  kpiNet.textContent = formatCurrency(sumIn - sumOut);
-
-  renderCharts(sumIn, sumOut, catIn, catOut);
 }
 
-// ---------- LANGUAGE APPLY ----------
+// ---------- SETTINGS: CATEGORIES ----------
+
+function renderCategorySettingsLists() {
+  if (listIncomeCategories) {
+    listIncomeCategories.innerHTML = '';
+    (state.settings.incomeCategories || DEFAULT_SETTINGS.incomeCategories).forEach((name) => {
+      const li = document.createElement('li');
+      li.className = 'chip-pill';
+      li.textContent = name;
+      listIncomeCategories.appendChild(li);
+    });
+  }
+
+  if (listExpenseCategories) {
+    listExpenseCategories.innerHTML = '';
+    (state.settings.expenseCategories || DEFAULT_SETTINGS.expenseCategories).forEach((name) => {
+      const li = document.createElement('li');
+      li.className = 'chip-pill';
+      li.textContent = name;
+      listExpenseCategories.appendChild(li);
+    });
+  }
+}
+
+if (formAddIncomeCategory && inputIncomeCategory) {
+  formAddIncomeCategory.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const val = inputIncomeCategory.value.trim();
+    if (!val) return;
+    const list = state.settings.incomeCategories || [...DEFAULT_SETTINGS.incomeCategories];
+    if (!list.includes(val)) {
+      list.push(val);
+      state.settings.incomeCategories = list;
+      persistState();
+      initCategoryDropdowns();
+      renderCategorySettingsLists();
+    }
+    inputIncomeCategory.value = '';
+  });
+}
+
+if (formAddExpenseCategory && inputExpenseCategory) {
+  formAddExpenseCategory.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const val = inputExpenseCategory.value.trim();
+    if (!val) return;
+    const list = state.settings.expenseCategories || [...DEFAULT_SETTINGS.expenseCategories];
+    if (!list.includes(val)) {
+      list.push(val);
+      state.settings.expenseCategories = list;
+      persistState();
+      initCategoryDropdowns();
+      renderCategorySettingsLists();
+    }
+    inputExpenseCategory.value = '';
+  });
+}
+
+// ---------- LANGUAGE (minimal hook) ----------
 
 const TRANSLATIONS = {
   en: {
@@ -819,106 +1644,6 @@ const TRANSLATIONS = {
     totalOutward: 'Total Outward',
     netKaipai: 'Net Kaipai',
   },
-  ta: {
-    inwardTab: 'உள்வரவு',
-    outwardTab: 'செலவு',
-    kaipaiTab: 'கைப்பை நிலை',
-    incomeVsExpenses: 'வரவு / செலவு',
-    appTitle: 'கைப்பை செலவுக் கண்காணிப்பு',
-    navInward: 'உள்வரவு',
-    navOutward: 'செலவு',
-    navKaipai: 'கைப்பை',
-    labelAmount: 'தொகை',
-    labelDate: 'தேதி',
-    labelIncomeCategory: 'வரவு வகை',
-    labelExpenseCategory: 'செலவு வகை',
-    labelNote: 'குறிப்பு (விருப்பம்)',
-    btnAddInward: 'வரவு சேர்க்க',
-    btnAddOutward: 'செலவு சேர்க்க',
-    totalInward: 'மொத்த வரவு',
-    totalOutward: 'மொத்த செலவு',
-    netKaipai: 'நிகர கைப்பை',
-  },
-  hi: {
-    inwardTab: 'आय (इनवर्ड)',
-    outwardTab: 'खर्च (आउटवर्ड)',
-    kaipaiTab: 'कैपाई अवलोकन',
-    incomeVsExpenses: 'आय बनाम खर्च',
-    appTitle: 'कैल्पाई खर्च ट्रैकर',
-    navInward: 'आय',
-    navOutward: 'खर्च',
-    navKaipai: 'कैल्पाई',
-    labelAmount: 'राशि',
-    labelDate: 'तारीख',
-    labelIncomeCategory: 'आय श्रेणी',
-    labelExpenseCategory: 'खर्च श्रेणी',
-    labelNote: 'नोट (वैकल्पिक)',
-    btnAddInward: 'आय जोड़ें',
-    btnAddOutward: 'खर्च जोड़ें',
-    totalInward: 'कुल आय',
-    totalOutward: 'कुल खर्च',
-    netKaipai: 'शुद्ध कैल्पाई',
-  },
-  es: {
-    inwardTab: 'Ingresos',
-    outwardTab: 'Gastos',
-    kaipaiTab: 'Resumen Kaipai',
-    incomeVsExpenses: 'Ingresos vs Gastos',
-    appTitle: 'Kaipai Control de Gastos',
-    navInward: 'Ingresos',
-    navOutward: 'Gastos',
-    navKaipai: 'Kaipai',
-    labelAmount: 'Importe',
-    labelDate: 'Fecha',
-    labelIncomeCategory: 'Categoría de ingreso',
-    labelExpenseCategory: 'Categoría de gasto',
-    labelNote: 'Nota (opcional)',
-    btnAddInward: 'Añadir ingreso',
-    btnAddOutward: 'Añadir gasto',
-    totalInward: 'Ingresos totales',
-    totalOutward: 'Gastos totales',
-    netKaipai: 'Kaipai neto',
-  },
-  ml: {
-    inwardTab: 'വരുമാനം',
-    outwardTab: 'ചിലവ്',
-    kaipaiTab: 'കൈപ്പൈ അവലോകനം',
-    incomeVsExpenses: 'വരുമാനം / ചിലവ്',
-    appTitle: 'കൈപ്പൈ ചെലവ് ട്രാക്കർ',
-    navInward: 'വരുമാനം',
-    navOutward: 'ചിലവ്',
-    navKaipai: 'കൈപ്പൈ',
-    labelAmount: 'തുക',
-    labelDate: 'തീയതി',
-    labelIncomeCategory: 'വരുമാന വിഭാഗം',
-    labelExpenseCategory: 'ചിലവ് വിഭാഗം',
-    labelNote: 'കുറിപ്പ് (ഓപ്ഷണൽ)',
-    btnAddInward: 'വരുമാനം ചേർക്കുക',
-    btnAddOutward: 'ചിലവ് ചേർക്കുക',
-    totalInward: 'ആകെ വരുമാനം',
-    totalOutward: 'ആകെ ചിലവ്',
-    netKaipai: 'ശേഷിക്കുന്ന കൈപ്പൈ',
-  },
-  ar: {
-    inwardTab: 'الدخل',
-    outwardTab: 'المصروفات',
-    kaipaiTab: 'نظرة كايباي',
-    incomeVsExpenses: 'الدخل مقابل المصروفات',
-    appTitle: 'متابع مصروفات كايباي',
-    navInward: 'الدخل',
-    navOutward: 'المصروف',
-    navKaipai: 'كايباي',
-    labelAmount: 'المبلغ',
-    labelDate: 'التاريخ',
-    labelIncomeCategory: 'نوع الدخل',
-    labelExpenseCategory: 'نوع المصروف',
-    labelNote: 'ملاحظة (اختياري)',
-    btnAddInward: 'إضافة دخل',
-    btnAddOutward: 'إضافة مصروف',
-    totalInward: 'إجمالي الدخل',
-    totalOutward: 'إجمالي المصروف',
-    netKaipai: 'صافي كايباي',
-  },
 };
 
 function applyLanguage() {
@@ -930,7 +1655,6 @@ function applyLanguage() {
   const kaipaiTitle = qs('#tab-kaipai .tab-title');
   const incomeVsTitle = qs('#tab-kaipai .card:nth-of-type(2) .card-title');
 
-  const appTitleEl = qs('.app-title');
   const navInBtn = qs('.bottom-nav .nav-item[data-target="inward"] .nav-label');
   const navOutBtn = qs('.bottom-nav .nav-item[data-target="outward"] .nav-label');
   const navKaiBtn = qs('.bottom-nav .nav-item[data-target="kaipai"] .nav-label');
@@ -947,301 +1671,95 @@ function applyLanguage() {
   const outNoteLabel = qs('label[for="outward-note"]');
   const outBtn = qs('#form-outward button[type="submit"]');
 
-  const totalInLabel = qs('#tab-inward .summary-card .label');
-  const totalOutLabel = qs('#tab-outward .summary-card .label');
+  const totalInLabel = qs('#tab-inward .list-header h4');
+  const totalOutLabel = qs('#tab-outward .list-header h4');
   const netLabel = qs('#tab-kaipai .summary-card.blue .label');
 
   if (inwardTitle) inwardTitle.textContent = t.inwardTab;
   if (outwardTitle) outwardTitle.textContent = t.outwardTab;
   if (kaipaiTitle) kaipaiTitle.textContent = t.kaipaiTab;
   if (incomeVsTitle) incomeVsTitle.textContent = t.incomeVsExpenses;
-  if (appTitleEl && t.appTitle) appTitleEl.textContent = t.appTitle;
-  if (navInBtn && t.navInward) navInBtn.textContent = t.navInward;
-  if (navOutBtn && t.navOutward) navOutBtn.textContent = t.navOutward;
-  if (navKaiBtn && t.navKaipai) navKaiBtn.textContent = t.navKaipai;
+  if (navInBtn) navInBtn.textContent = t.navInward;
+  if (navOutBtn) navOutBtn.textContent = t.navOutward;
+  if (navKaiBtn) navKaiBtn.textContent = t.navKaipai;
 
-  if (inAmountLabel && t.labelAmount) inAmountLabel.textContent = t.labelAmount;
-  if (inDateLabel && t.labelDate) inDateLabel.textContent = t.labelDate;
-  if (inCatLabel && t.labelIncomeCategory) inCatLabel.textContent = t.labelIncomeCategory;
-  if (inNoteLabel && t.labelNote) inNoteLabel.textContent = t.labelNote;
-  if (inBtn && t.btnAddInward) inBtn.textContent = t.btnAddInward;
+  if (inAmountLabel) inAmountLabel.textContent = t.labelAmount;
+  if (inDateLabel) inDateLabel.textContent = t.labelDate;
+  if (inCatLabel) inCatLabel.textContent = t.labelIncomeCategory;
+  if (inNoteLabel) inNoteLabel.textContent = t.labelNote;
+  if (inBtn) inBtn.textContent = t.btnAddInward;
 
-  if (outAmountLabel && t.labelAmount) outAmountLabel.textContent = t.labelAmount;
-  if (outDateLabel && t.labelDate) outDateLabel.textContent = t.labelDate;
-  if (outCatLabel && t.labelExpenseCategory) outCatLabel.textContent = t.labelExpenseCategory;
-  if (outNoteLabel && t.labelNote) outNoteLabel.textContent = t.labelNote;
-  if (outBtn && t.btnAddOutward) outBtn.textContent = t.btnAddOutward;
+  if (outAmountLabel) outAmountLabel.textContent = t.labelAmount;
+  if (outDateLabel) outDateLabel.textContent = t.labelDate;
+  if (outCatLabel) outCatLabel.textContent = t.labelExpenseCategory;
+  if (outNoteLabel) outNoteLabel.textContent = t.labelNote;
+  if (outBtn) outBtn.textContent = t.btnAddOutward;
 
-  if (totalInLabel && t.totalInward) totalInLabel.textContent = t.totalInward;
-  if (totalOutLabel && t.totalOutward) totalOutLabel.textContent = t.totalOutward;
-  if (netLabel && t.netKaipai) netLabel.textContent = t.netKaipai;
+  if (totalInLabel) totalInLabel.textContent = t.totalInward;
+  if (totalOutLabel) totalOutLabel.textContent = t.totalOutward;
+  if (netLabel) netLabel.textContent = t.netKaipai;
 }
 
-function renderCharts(sumIn, sumOut, catIn, catOut) {
-  const catOutLabels = Object.keys(catOut);
-  const catOutData = Object.values(catOut);
+// ---------- THEME & INIT ----------
 
-  const barLabels = [...catOutLabels, 'Income'];
-  const barData = [...catOutData, sumIn];
+const themeToggleButtons = [qs('#btn-theme-toggle'), qs('#btn-theme-toggle-main')].filter(Boolean);
 
-   const incomeValue = sumIn;
-   const colors = catOutData.map((v) => {
-     if (incomeValue && v > incomeValue) {
-       return '#b91c1c'; // strong red when expense > income
-     }
-     return '#ef4444'; // normal expense red
-   });
-   colors.push('#22c55e'); // Income bar always green
-
-  if (state.charts.bar) state.charts.bar.destroy();
-  state.charts.bar = new Chart(barCanvas, {
-    type: 'bar',
-    data: {
-      labels: barLabels,
-      datasets: [
-        {
-          label: 'Amount',
-          data: barData,
-          backgroundColor: colors,
-          borderRadius: 8,
-        },
-      ],
-    },
-    options: {
-      plugins: {
-        legend: { display: false },
-      },
-      scales: {
-        x: {
-          grid: { display: false },
-        },
-        y: {
-          ticks: { display: false },
-          grid: { color: 'rgba(55,65,81,0.5)' },
-        },
-      },
-    },
-  });
-
-  const catInLabels = Object.keys(catIn);
-  const catInData = Object.values(catIn);
-
-  if (pieInCanvas) {
-    if (state.charts.pieIn) state.charts.pieIn.destroy();
-    state.charts.pieIn = new Chart(pieInCanvas, {
-      type: 'doughnut',
-      data: {
-        labels: catInLabels,
-        datasets: [
-          {
-            data: catInData,
-            backgroundColor: ['#4ade80', '#22c55e', '#a3e635', '#bef264', '#34d399', '#22c55e'],
-          },
-        ],
-      },
-      options: {
-        plugins: {
-          legend: { display: false },
-        },
-        cutout: '60%',
-      },
+if (themeToggleButtons.length) {
+  themeToggleButtons.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const isLight = document.body.classList.toggle('light-theme');
+      localStorage.setItem(STORAGE_KEYS.THEME, isLight ? 'light' : 'dark');
     });
-  }
-
-  if (pieOutCanvas) {
-    if (state.charts.pieOut) state.charts.pieOut.destroy();
-    state.charts.pieOut = new Chart(pieOutCanvas, {
-      type: 'doughnut',
-      data: {
-        labels: catOutLabels,
-        datasets: [
-          {
-            data: catOutData,
-            backgroundColor: ['#f97373', '#fb923c', '#facc15', '#f97316', '#fca5a5', '#fed7aa'],
-          },
-        ],
-      },
-      options: {
-        plugins: {
-          legend: { display: false },
-        },
-        cutout: '60%',
-      },
-    });
-  }
-
-  if (ringCanvas) {
-    const total = sumIn + sumOut;
-    const pIn = total ? ((sumIn / total) * 100).toFixed(1) : 0;
-    const pOut = total ? ((sumOut / total) * 100).toFixed(1) : 0;
-    if (ringInPercentEl) ringInPercentEl.textContent = `${pIn}%`;
-    if (ringOutPercentEl) ringOutPercentEl.textContent = `${pOut}%`;
-
-    if (state.charts.ring) state.charts.ring.destroy();
-    state.charts.ring = new Chart(ringCanvas, {
-      type: 'doughnut',
-      data: {
-        labels: ['Inward', 'Outward'],
-        datasets: [
-          {
-            data: [sumIn],
-            backgroundColor: ['#22c55e'],
-            radius: '55%',
-            cutout: '35%',
-          },
-          {
-            data: [sumOut],
-            backgroundColor: ['#ef4444'],
-            radius: '85%',
-            cutout: '60%',
-          },
-        ],
-      },
-      options: {
-        plugins: {
-          legend: { display: false },
-        },
-      },
-    });
-  }
-}
-
-// ---------- EXPORT ----------
-
-btnExportCsv.addEventListener('click', () => {
-  if (!state.transactions.length) {
-    alert('No data to export');
-    return;
-  }
-  const header = ['Type', 'Amount', 'Date', 'Category', 'Note'];
-  const rows = state.transactions.map((t) => [
-    t.kind === 'in' ? 'Inward' : 'Outward',
-    t.amount,
-    t.date,
-    t.category,
-    t.note || '',
-  ]);
-
-  const csv = [header, ...rows]
-    .map((r) => r.map((c) => '"' + String(c).replace(/"/g, '""') + '"').join(','))
-    .join('\n');
-
-  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = 'kaipai-expenses.csv';
-  a.click();
-  URL.revokeObjectURL(url);
-});
-
-if (btnExportEmail) {
-  btnExportEmail.addEventListener('click', () => {
-    if (!state.transactions.length) {
-      alert('No data to export');
-      return;
-    }
-    const header = ['Type', 'Amount', 'Date', 'Category', 'Note'];
-    const rows = state.transactions.map((t) => [
-      t.kind === 'in' ? 'Inward' : 'Outward',
-      t.amount,
-      t.date,
-      t.category,
-      t.note || '',
-    ]);
-    const csvLines = [header, ...rows]
-      .map((r) => r.join('\t'))
-      .join('\n');
-
-    const subject = encodeURIComponent('Kaipai Expense Entries');
-    const body = encodeURIComponent(csvLines);
-    window.location.href = `mailto:?subject=${subject}&body=${body}`;
   });
 }
-
-btnExportPdf.addEventListener('click', async () => {
-  if (!state.transactions.length) {
-    alert('No data to export');
-    return;
-  }
-  const { jsPDF } = window.jspdf;
-  const doc = new jsPDF();
-  doc.setFontSize(14);
-  doc.text('Kaipai Expense Report', 14, 16);
-  doc.setFontSize(10);
-  doc.text(new Date().toLocaleString(), 14, 22);
-
-  const rows = state.transactions.map((t) => [
-    t.kind === 'in' ? 'Inward' : 'Outward',
-    formatCurrency(t.amount),
-    new Date(t.date).toLocaleDateString('en-IN'),
-    t.category,
-    t.note || '',
-  ]);
-
-  let y = 30;
-  doc.setFontSize(9);
-  doc.text('Type', 14, y);
-  doc.text('Amount', 40, y);
-  doc.text('Date', 80, y);
-  doc.text('Category', 110, y);
-  doc.text('Note', 150, y);
-  y += 4;
-  doc.setLineWidth(0.2);
-  doc.line(14, y, 196, y);
-  y += 4;
-
-  rows.forEach((row) => {
-    if (y > 280) {
-      doc.addPage();
-      y = 20;
-    }
-    doc.text(String(row[0]), 14, y);
-    doc.text(String(row[1]), 40, y);
-    doc.text(String(row[2]), 80, y);
-    doc.text(String(row[3]), 110, y);
-    doc.text(String(row[4]).slice(0, 40), 150, y);
-    y += 5;
-  });
-
-  doc.save('kaipai-expenses.pdf');
-});
-
-// ---------- INIT ----------
 
 function init() {
-  loadState();
+  // init can be async because we call it from DOMContentLoaded
+  // but we don't block the whole UI; we await critical data first
+  (async () => {
+    await loadState();
+    initCategoryDropdowns();
+    initKaipaiCategoryFilter();
 
-  inwardDate.value = todayDateInput();
-  outwardDate.value = todayDateInput();
-  inputMonth.value = thisMonthInput();
+    // Sync settings UI with stored state
+    renderRegionLanguageSettings();
+    renderProfileSettings();
+    renderCategorySettingsLists();
 
-  renderCategoryDropdowns();
+    // Ensure outward section matches current kind (expense / investment)
+    if (outwardKindSelect && expenseFields && investmentFields) {
+      const mode = outwardKindSelect.value || 'expense';
+      if (mode === 'investment') {
+        expenseFields.classList.add('hidden');
+        investmentFields.classList.remove('hidden');
+      } else {
+        expenseFields.classList.remove('hidden');
+        investmentFields.classList.add('hidden');
+      }
+    }
 
-  // apply saved theme
-  const savedTheme = localStorage.getItem(STORAGE_KEYS.THEME) || 'dark';
-  if (savedTheme === 'light') {
-    document.body.classList.add('light-theme');
-  } else {
-    document.body.classList.remove('light-theme');
-  }
+    if (inwardDate) inwardDate.value = todayDateInput();
+    if (outwardDate) outwardDate.value = todayDateInput();
+    if (inputMonth) inputMonth.value = thisMonthInput();
 
-  if (state.user) {
-    enterApp();
-  } else {
-    screenLogin.classList.add('active');
-  }
+    const savedTheme = localStorage.getItem(STORAGE_KEYS.THEME) || 'dark';
+    if (savedTheme === 'light') {
+      document.body.classList.add('light-theme');
+    } else {
+      document.body.classList.remove('light-theme');
+    }
 
-  applyLanguage();
-}
+    applyUserToUI();
+    applyLanguage();
+    renderTransactions();
 
-// Theme toggle
-const themeToggleBtn = qs('#btn-theme-toggle');
-if (themeToggleBtn) {
-  themeToggleBtn.addEventListener('click', () => {
-    const isLight = document.body.classList.toggle('light-theme');
-    localStorage.setItem(STORAGE_KEYS.THEME, isLight ? 'light' : 'dark');
-  });
+    // If a user already exists, go directly to main screen; otherwise show login
+    if (state.user) {
+      showScreenMain();
+    } else {
+      showScreenLogin();
+    }
+  })();
 }
 
 window.addEventListener('DOMContentLoaded', init);

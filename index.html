@@ -16,7 +16,7 @@
             <h1 class="app-title">
               கைப்பை
             </h1>
-            <p class="app-subtitle">(ஒரு பாமரனின் செலவு புத்தகம்)</p>
+            <p class="app-subtitle">(ஒரு பாமரரின் செலவு புத்தகம்)</p>
           </div>
           <button type="button" id="btn-theme-toggle" class="icon-button" title="Toggle dark / light mode">
             🌓
@@ -46,6 +46,16 @@
         <!-- New user signup -->
         <form id="signup-form" class="form auth-pane">
           <div class="form-group">
+            <label for="signup-first-name">First Name</label>
+            <input type="text" id="signup-first-name" required placeholder="Enter your first name" />
+          </div>
+
+          <div class="form-group">
+            <label for="signup-last-name">Last Name</label>
+            <input type="text" id="signup-last-name" required placeholder="Enter your last name" />
+          </div>
+
+          <div class="form-group">
             <label for="signup-username">Username</label>
             <input type="text" id="signup-username" required placeholder="Choose a username" />
           </div>
@@ -68,6 +78,18 @@
             <input type="email" id="signup-email" required placeholder="you@example.com" />
           </div>
 
+          <div class="form-group">
+            <label for="signup-language">Language</label>
+            <select id="signup-language" required>
+              <option value="en">English</option>
+              <option value="ta">Tamil</option>
+              <option value="hi">Hindi</option>
+              <option value="es">Spanish</option>
+              <option value="ar">Arabic</option>
+              <option value="ml">Malayalam</option>
+            </select>
+          </div>
+
           <button type="submit" class="btn success full">Create Account</button>
         </form>
 
@@ -75,16 +97,29 @@
       </div>
     </section>
 
+    <footer class="app-footer">
+      <p id="footer-text"></p>
+    </footer>
+
     <!-- Main App Layout -->
     <section id="screen-main" class="screen">
       <header class="top-bar">
         <div>
           <h2 class="top-title">Kaipai</h2>
           <p class="top-subtitle" id="top-username"></p>
+          <p class="top-tagline" id="top-tagline">கைப்பை – ஒரு பாமரனின் செலவு புத்தகம்</p>
         </div>
-        <button id="btn-open-settings" class="icon-button" title="Settings">
-          ⚙️
-        </button>
+        <div class="top-actions">
+          <button id="btn-lang-english" class="lang-box" type="button" title="Switch to English">
+            EN
+          </button>
+          <button id="btn-theme-toggle-main" class="icon-button" type="button" title="Toggle dark / light mode">
+            🌓
+          </button>
+          <button id="btn-open-settings" class="icon-button" title="Settings">
+            ⚙️
+          </button>
+        </div>
       </header>
 
       <main class="content">
@@ -127,30 +162,81 @@
 
         <!-- Outward Screen -->
         <div id="tab-outward" class="tab">
-          <h3 class="tab-title">Outward (Expense)</h3>
+          <div class="tab-title-row">
+            <h3 class="tab-title">Outward (Expense)</h3>
+            <select id="outward-kind" class="outward-kind-select">
+              <option value="expense">Expense</option>
+              <option value="investment">Investment</option>
+            </select>
+          </div>
           <form id="form-outward" class="form card">
-            <div class="form-row-2">
-              <div class="form-group">
-                <label for="outward-amount">Amount</label>
-                <input type="number" id="outward-amount" min="0" step="0.01" required placeholder="0.00" />
+            <!-- Expense layout -->
+            <div class="expense-fields">
+              <div class="form-row-2">
+                <div class="form-group">
+                  <label for="outward-amount">Amount</label>
+                  <input type="number" id="outward-amount" min="0" step="0.01" required placeholder="0.00" />
+                </div>
+                <div class="form-group">
+                  <label for="outward-date">Date</label>
+                  <input type="date" id="outward-date" required />
+                </div>
               </div>
+
               <div class="form-group">
-                <label for="outward-date">Date</label>
-                <input type="date" id="outward-date" required />
+                <label for="outward-category">Expense Category</label>
+                <select id="outward-category" required></select>
+              </div>
+
+              <div class="form-group">
+                <label for="outward-note">Note (optional)</label>
+                <input type="text" id="outward-note" placeholder="E.g. Lunch with friends" />
               </div>
             </div>
 
-            <div class="form-group">
-              <label for="outward-category">Expense Category</label>
-              <select id="outward-category" required></select>
+            <!-- Investment layout -->
+            <div class="investment-fields hidden">
+              <div class="form-group">
+                <label for="inv-symbol-outward">Stock Symbol</label>
+                <div class="form-inline symbol-inline">
+                  <div class="symbol-input-wrapper">
+                    <input type="text" id="inv-symbol-outward" placeholder="e.g. RELIANCE" autocomplete="off" />
+                    <div id="inv-symbol-suggestions" class="symbol-suggestions hidden"></div>
+                  </div>
+                  <button type="button" id="btn-inv-fetch" class="btn small secondary">Fetch price</button>
+                </div>
+              </div>
+
+              <div class="form-row-2">
+                <div class="form-group">
+                  <label for="inv-qty-outward">Quantity</label>
+                  <input type="number" id="inv-qty-outward" min="1" step="1" />
+                </div>
+                <div class="form-group">
+                  <label for="inv-buy-outward">Buy price / unit</label>
+                  <input type="number" id="inv-buy-outward" min="0" step="0.01" />
+                </div>
+              </div>
+
+              <div class="form-row-2">
+                <div class="form-group">
+                  <label for="inv-date-outward">Buy date</label>
+                  <input type="date" id="inv-date-outward" />
+                </div>
+                <div class="form-group">
+                  <label for="inv-current-outward">Current price / unit</label>
+                  <input type="number" id="inv-current-outward" min="0" step="0.01" readonly />
+                </div>
+              </div>
+
+              <div class="form-group">
+                <label>P&amp;L (calculated)</label>
+                <input type="text" id="inv-pnl-outward" readonly placeholder="Will be calculated after fetching price" />
+                <small class="field-note" id="pnl-refresh-note">Note: P&amp;L refresh is limited to a few times per day based on live price updates.</small>
+              </div>
             </div>
 
-            <div class="form-group">
-              <label for="outward-note">Note (optional)</label>
-              <input type="text" id="outward-note" placeholder="E.g. Lunch with friends" />
-            </div>
-
-            <button type="submit" class="btn danger full">Add Outward</button>
+            <button type="submit" class="btn danger full" id="btn-outward-submit">Add Outward</button>
           </form>
 
           <section class="card list-card">
@@ -160,31 +246,34 @@
             </div>
             <ul id="list-outward" class="tx-list"></ul>
           </section>
+
+          <section class="card">
+            <h4>Investments</h4>
+            <div class="table-wrapper">
+              <table class="simple-table">
+                <thead>
+                  <tr>
+                    <th>Type</th>
+                    <th>Symbol</th>
+                    <th>Qty</th>
+                    <th>Avg Buy</th>
+                    <th>Current</th>
+                    <th>P&L</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="inv-list"></tbody>
+              </table>
+            </div>
+          </section>
         </div>
 
         <!-- Kaipai Analytics Screen -->
         <div id="tab-kaipai" class="tab">
           <h3 class="tab-title">Kaipai Overview</h3>
 
+          <!-- Box 1: Overall totals only -->
           <section class="card">
-            <div class="analytics-header">
-              <div>
-                <label class="label-sm">View</label>
-                <div class="chip-group" id="kaipai-range-group">
-                  <button data-range="month" class="chip chip-active">Monthly</button>
-                  <button data-range="year" class="chip">Yearly</button>
-                </div>
-              </div>
-              <div>
-                <label class="label-sm">Period</label>
-                <input type="month" id="kaipai-month" />
-              </div>
-              <div>
-                <label class="label-sm">Categories</label>
-                <select id="kaipai-category-filter" multiple></select>
-              </div>
-            </div>
-
             <div class="summary-grid">
               <div class="summary-card green">
                 <span class="label">Total Inward</span>
@@ -200,10 +289,60 @@
               </div>
             </div>
           </section>
+
+          <!-- Box 2: View toggle + filters + graph (per-view KPIs) -->
           <section class="card">
-            <h4 class="card-title">Income vs Expenses</h4>
+            <div class="analytics-header">
+              <div>
+                <label class="label-sm">VIEW</label>
+                <div class="chip-group" id="kaipai-range-group">
+                  <button data-range="month" class="chip chip-active">Monthly</button>
+                  <button data-range="year" class="chip">Yearly</button>
+                </div>
+              </div>
+              <div>
+                <label class="label-sm">Period</label>
+                <input type="month" id="kaipai-month" />
+              </div>
+              <div>
+                <label class="label-sm">Categories</label>
+                <button
+                  type="button"
+                  id="kaipai-open-category-popup"
+                  class="btn small secondary"
+                  onclick="window.openKaipaiCategoryModal && window.openKaipaiCategoryModal()"
+                >
+                  Choose…
+                </button>
+                <select id="kaipai-category-filter" multiple style="display: none;"></select>
+              </div>
+              <div>
+                <label class="label-sm">
+                  <input type="checkbox" id="kaipai-show-graph" checked />
+                  Show graph
+                </label>
+              </div>
+            </div>
+            <div class="summary-grid">
+              <div class="summary-card green">
+                <span class="label">Inward (view)</span>
+                <span id="kpi-inward-range" class="value">₹0</span>
+              </div>
+              <div class="summary-card red">
+                <span class="label">Outward (view)</span>
+                <span id="kpi-outward-range" class="value">₹0</span>
+              </div>
+              <div class="summary-card blue">
+                <span class="label">Net (view)</span>
+                <span id="kpi-net-range" class="value">₹0</span>
+              </div>
+            </div>
+
+            <h4 class="card-title">Monthly / Yearly Income vs Expenses</h4>
             <div id="kaipai-selected-chips" class="chip-list selected-chip-row"></div>
-            <canvas id="chart-bar" height="220"></canvas>
+            <div id="kaipai-graphs-container">
+              <canvas id="chart-bar" height="220"></canvas>
+            </div>
           </section>
 
           <section class="card export-card">
@@ -212,10 +351,177 @@
               <p class="export-sub">Download your data as Excel (CSV) or PDF</p>
             </div>
             <div class="export-buttons">
-              <button id="btn-export-csv" class="btn secondary">Export Excel (CSV)</button>
-              <button id="btn-export-pdf" class="btn secondary">Export PDF</button>
+              <button id="btn-export-csv" class="btn secondary" type="button">Export Excel (CSV)</button>
+              <button id="btn-export-pdf" class="btn secondary" type="button">Export PDF</button>
+              <button
+                id="btn-import-csv"
+                class="btn secondary"
+                type="button"
+                onclick="document.getElementById('input-import-csv').click()"
+              >
+                Import Excel (CSV)
+              </button>
+              <input type="file" id="input-import-csv" accept=".csv" style="display: none;" />
             </div>
           </section>
+
+          <!-- Import confirmation modal -->
+          <div id="import-confirm-modal" class="settings-overlay hidden">
+            <div class="settings-sheet" style="max-width: 720px;">
+              <header class="settings-header">
+                <h3>Confirm Import</h3>
+                <button type="button" id="btn-import-cancel" class="icon-button">✕</button>
+              </header>
+
+              <p class="export-sub" id="import-preview-count">
+                No rows detected yet.
+              </p>
+
+              <div class="table-wrapper" style="margin-top: 8px; max-height: 260px; overflow-y: auto;">
+                <table class="simple-table">
+                  <thead>
+                    <tr>
+                      <th>Type</th>
+                      <th>Amount</th>
+                      <th>Date</th>
+                      <th>Category</th>
+                      <th>Note</th>
+                    </tr>
+                  </thead>
+                  <tbody id="import-preview-body"></tbody>
+                </table>
+              </div>
+
+              <div style="margin-top: 12px; display:flex; gap:8px; justify-content:flex-end;">
+                <button type="button" id="btn-import-confirm" class="btn primary">Confirm Import</button>
+              </div>
+            </div>
+          </div>
+
+        </div>
+
+        <!-- Kaipai Category Selection Popup -->
+        <div id="kaipai-category-modal" class="settings-overlay hidden">
+          <div class="settings-sheet" style="max-width: 720px;">
+            <header class="settings-header">
+              <h3>Select Categories for Graph</h3>
+              <button type="button" id="kaipai-category-close" class="icon-button">✕</button>
+            </header>
+
+            <p class="export-sub">Choose inward and outward categories to include in the graph.</p>
+
+            <div class="table-wrapper" style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 8px;">
+              <div>
+                <h4 class="card-title" style="margin-bottom: 4px;">Inward</h4>
+                <table class="simple-table">
+                  <thead>
+                    <tr>
+                      <th style="width: 32px;"><input type="checkbox" id="kaipai-inward-all" /></th>
+                      <th>Category</th>
+                    </tr>
+                  </thead>
+                  <tbody id="kaipai-inward-category-body"></tbody>
+                </table>
+              </div>
+              <div>
+                <h4 class="card-title" style="margin-bottom: 4px;">Outward</h4>
+                <table class="simple-table">
+                  <thead>
+                    <tr>
+                      <th style="width: 32px;"><input type="checkbox" id="kaipai-outward-all" /></th>
+                      <th>Category</th>
+                    </tr>
+                  </thead>
+                  <tbody id="kaipai-outward-category-body"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div style="margin-top: 12px; display:flex; gap:8px; justify-content:flex-end;">
+              <button type="button" id="kaipai-category-cancel" class="btn secondary">Cancel</button>
+              <button type="button" id="kaipai-category-apply" class="btn primary">Apply</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Transaction edit modal -->
+        <div id="tx-edit-modal" class="settings-overlay hidden">
+          <div class="settings-sheet" style="max-width: 480px;">
+            <header class="settings-header">
+              <h3>Edit Transaction</h3>
+              <button type="button" id="tx-edit-close" class="icon-button">✕</button>
+            </header>
+
+            <form id="tx-edit-form" class="form">
+              <input type="hidden" id="tx-edit-id" />
+
+              <div class="form-row-2">
+                <div class="form-group">
+                  <label for="tx-edit-amount">Amount</label>
+                  <input type="number" id="tx-edit-amount" min="0" step="0.01" required />
+                </div>
+                <div class="form-group">
+                  <label for="tx-edit-date">Date</label>
+                  <input type="date" id="tx-edit-date" required />
+                </div>
+              </div>
+
+              <div class="form-group">
+                <label for="tx-edit-category">Category</label>
+                <input type="text" id="tx-edit-category" required />
+              </div>
+
+              <div class="form-group">
+                <label for="tx-edit-note">Note (optional)</label>
+                <input type="text" id="tx-edit-note" />
+              </div>
+
+              <button type="submit" class="btn primary full">Save Edit</button>
+            </form>
+          </div>
+        </div>
+
+        <!-- Investment edit modal -->
+        <div id="inv-edit-modal" class="settings-overlay hidden">
+          <div class="settings-sheet" style="max-width: 520px;">
+            <header class="settings-header">
+              <h3>Edit Investment</h3>
+              <button type="button" id="inv-edit-close" class="icon-button">✕</button>
+            </header>
+
+            <form id="inv-edit-form" class="form">
+              <input type="hidden" id="inv-edit-key" />
+
+              <div class="form-row-2">
+                <div class="form-group">
+                  <label for="inv-edit-symbol">Symbol</label>
+                  <input type="text" id="inv-edit-symbol" readonly />
+                </div>
+                <div class="form-group">
+                  <label for="inv-edit-type">Type</label>
+                  <input type="text" id="inv-edit-type" readonly />
+                </div>
+              </div>
+
+              <div class="form-row-2">
+                <div class="form-group">
+                  <label for="inv-edit-qty">Quantity</label>
+                  <input type="number" id="inv-edit-qty" min="1" step="1" required />
+                </div>
+                <div class="form-group">
+                  <label for="inv-edit-buy">Avg buy / unit</label>
+                  <input type="number" id="inv-edit-buy" min="0" step="0.01" required />
+                </div>
+              </div>
+
+              <div class="form-group">
+                <label for="inv-edit-current">Current price / unit</label>
+                <input type="number" id="inv-edit-current" min="0" step="0.01" />
+              </div>
+
+              <button type="submit" class="btn primary full">Save Investment Edit</button>
+            </form>
+          </div>
         </div>
 
         <!-- Settings Screen (Modal) -->
@@ -311,6 +617,7 @@
   <!-- Simple chart + export libs from CDN -->
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="app.js"></script>
 </body>
 </html>
